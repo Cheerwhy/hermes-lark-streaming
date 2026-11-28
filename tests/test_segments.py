@@ -257,3 +257,15 @@ def test_reasoning_without_iteration_keeps_upstream_behaviour():
     state.on_answer_delta("x")
     state.on_reasoning_delta("b")
     assert [s.type for s in state.segments] == [SegmentType.REASONING, SegmentType.ANSWER, SegmentType.REASONING]
+
+
+def test_late_reasoning_tail_after_tool_start_stays_before_tool():
+    """思考走后台队列，可能晚于同一次调用的 tool_start；仍应留在工具面板之前的原思考段."""
+    from hermes_lark_streaming.streaming.segments import SegmentState, SegmentType
+
+    state = SegmentState()
+    state.on_reasoning_delta("先想", iteration=1)
+    state.on_tool_event(1)
+    state.on_reasoning_delta("再补一句", iteration=1)
+    assert [s.type for s in state.segments] == [SegmentType.REASONING, SegmentType.TOOL]
+    assert state.segments[0].text == "先想再补一句"
