@@ -742,7 +742,7 @@ async def test_stream_panel_title_shows_running_elapsed(tmp_path):
     controller.turns["t"].session.created_at -= 65
     await controller.observe("in", "tool_start", {"tool_name": "terminal", "tool_call_id": "1"})
     await _flush(controller)
-    assert _last_panel_title(client) == "🔧 1 · 1m 5s ⏳"
+    assert _last_panel_title(client) == "🔧 1 · ⏳ 1m 5s"
     await controller.close()
 
 
@@ -759,7 +759,7 @@ async def test_stream_panel_title_ticks_without_new_events(tmp_path, monkeypatch
     session.created_at -= 3  # 秒数变化才会产生标题更新
     await asyncio.sleep(0.3)
     assert client.cardkit_batch_update.await_count > calls
-    assert _last_panel_title(client).endswith("⏳")
+    assert "⏳" in _last_panel_title(client)
     await controller.close()
     after_close = client.cardkit_batch_update.await_count
     await asyncio.sleep(0.2)

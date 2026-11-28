@@ -441,17 +441,16 @@ def _process_title(
         parts.append(f"🔧 {tool_count}")
     if failed_count:
         parts.append(f"❌ {failed_count}")
-    if elapsed_ms > 0:
-        if running:
-            # 生成中按整秒跳动，避免每次刷新都因小数位变化而重发标题
-            seconds = int(elapsed_ms // 1000)
-            parts.append(f"{seconds}s" if seconds < 60 else f"{seconds // 60}m {seconds % 60}s")
-        else:
-            parts.append(_format_elapsed(elapsed_ms))
-    title = " · ".join(parts)
     if running:
-        title = f"{title} ⏳" if title else "⏳"
-    return title
+        # 生成中：⏳ 后跟按整秒跳动的耗时，避免每次刷新都因小数位变化而重发标题
+        seconds = int(elapsed_ms // 1000)
+        if elapsed_ms > 0:
+            parts.append(f"⏳ {seconds}s" if seconds < 60 else f"⏳ {seconds // 60}m {seconds % 60}s")
+        else:
+            parts.append("⏳")
+    elif elapsed_ms > 0:
+        parts.append(_format_elapsed(elapsed_ms))
+    return " · ".join(parts)
 
 
 def _process_title_el(text: str) -> dict:

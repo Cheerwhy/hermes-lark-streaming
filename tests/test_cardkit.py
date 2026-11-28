@@ -882,5 +882,5 @@ class TestFinalAnswerBoundaryIsLastTool:
 def test_running_process_title_uses_whole_seconds() -> None:
     from hermes_lark_streaming.cardkit.builder import _process_title
 
-    assert _process_title(1, 2, 0, 5400, running=True) == "💭 1 · 🔧 2 · 5s ⏳"
+    assert _process_title(1, 2, 0, 5400, running=True) == "💭 1 · 🔧 2 · ⏳ 5s"
     assert _process_title(0, 0, 0, 0, running=True) == "⏳"
