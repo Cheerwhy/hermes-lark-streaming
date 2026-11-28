@@ -722,3 +722,60 @@ async def test_stream_missing_outer_panel_is_rebuilt(tmp_path):
     created = sum(s.element_estimate for s in session.segment_state.segments if s.created)
     assert session.element_count == 1 + created + PROCESS_PANEL_OVERHEAD
     await controller.close()
+
+
+# ---- 用户反馈：生成中外层面板标题要有跳动的耗时 ----
+def _last_panel_title(client):
+    updates = [a for a in _batch_actions(client)
+               if a["action"] == "partial_update_element" and a["params"]["element_id"] == PROCESS_PANEL_ELEMENT_ID]
+    adds = [a["params"]["elements"][0] for a in _batch_actions(client) if a["action"] == "add_elements"
+            and a["params"]["elements"][0].get("element_id") == PROCESS_PANEL_ELEMENT_ID]
+    if updates:
+        return updates[-1]["params"]["partial_element"]["header"]["title"]["content"]
+    return adds[-1]["header"]["title"]["content"]
+
+
+@pytest.mark.asyncio
+async def test_stream_panel_title_shows_running_elapsed(tmp_path):
+    controller, client = _stream_controller(tmp_path)
+    await controller.frame("t", "chat", "", reply_to="in", source_id="in")
+    controller.turns["t"].session.created_at -= 65
+    await controller.observe("in", "tool_start", {"tool_name": "terminal", "tool_call_id": "1"})
+    await _flush(controller)
+    assert _last_panel_title(client) == "🔧 1 · 1m 5s ⏳"
+    await controller.close()
+
+
+@pytest.mark.asyncio
+async def test_stream_panel_title_ticks_without_new_events(tmp_path, monkeypatch):
+    from hermes_lark_streaming.streaming import controller as streaming_controller
+
+    monkeypatch.setattr(streaming_controller, "PROCESS_TITLE_TICK_S", 0.05)
+    controller, client = _stream_controller(tmp_path)
+    await controller.frame("t", "chat", "", reply_to="in", source_id="in")
+    await controller.observe("in", "tool_start", {"tool_name": "terminal", "tool_call_id": "1"})
+    session = await _flush(controller)
+    calls = client.cardkit_batch_update.await_count
+    session.created_at -= 3  # 秒数变化才会产生标题更新
+    await asyncio.sleep(0.3)
+    assert client.cardkit_batch_update.await_count > calls
+    assert _last_panel_title(client).endswith("⏳")
+    await controller.close()
+    after_close = client.cardkit_batch_update.await_count
+    await asyncio.sleep(0.2)
+    assert client.cardkit_batch_update.await_count == after_close  # 关闭后不再跳动
+
+
+@pytest.mark.asyncio
+async def test_stream_no_ticker_without_process_panel(tmp_path, monkeypatch):
+    from hermes_lark_streaming.streaming import controller as streaming_controller
+
+    monkeypatch.setattr(streaming_controller, "PROCESS_TITLE_TICK_S", 0.05)
+    controller, client = _stream_controller(tmp_path)
+    await controller.frame("t", "chat", "", reply_to="in", source_id="in")
+    await controller.frame("t", "chat", "直接回答", reply_to="in", source_id="in")
+    await _flush(controller)
+    calls = client.cardkit_batch_update.await_count
+    await asyncio.sleep(0.2)
+    assert client.cardkit_batch_update.await_count == calls
+    await controller.close()

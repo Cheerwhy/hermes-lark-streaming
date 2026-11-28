@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import asyncio
 import logging
+import time
 import uuid
 from collections.abc import Awaitable, Callable
 from typing import TYPE_CHECKING, Any
@@ -51,6 +52,9 @@ if TYPE_CHECKING:
     from .tooluse import ToolDisplayStep
 
 _logger = logging.getLogger("hermes_lark_streaming")
+
+# 本地补丁：生成中外层面板标题的耗时多久跳一次（无新事件时由心跳触发刷新）
+PROCESS_TITLE_TICK_S = 3.0
 
 
 async def _resolve_answer_images(
@@ -405,6 +409,7 @@ class StreamingController:
                 session.process_panel_pending = False
                 session.process_panel_created = True
                 session.element_count += PROCESS_PANEL_OVERHEAD
+                self._ensure_process_ticker(session)
             if session.process_panel_title_pending is not None:
                 session.process_panel_title = session.process_panel_title_pending
                 session.process_panel_title_pending = None
@@ -512,7 +517,27 @@ class StreamingController:
                 steps = all_steps[seg.tool_offset:tool_segment_end(seg, all_steps)]
                 tools += len(steps)
                 failed += sum(1 for s in steps if s.get("status") == "error")
-        return _process_title(reasoning, tools, failed, running=True)
+        elapsed_ms = max(0.0, (time.time() - session.created_at) * 1000)
+        return _process_title(reasoning, tools, failed, elapsed_ms, running=True)
+
+    def _ensure_process_ticker(self, session: CardSession) -> None:
+        """外层面板存在且仍在生成时，定期触发刷新让标题耗时跳动."""
+        if session.process_panel_ticker is not None and not session.process_panel_ticker.done():
+            return
+
+        async def tick() -> None:
+            try:
+                while session.process_panel_created and not session.state.is_terminal:
+                    await asyncio.sleep(PROCESS_TITLE_TICK_S)
+                    if session.state.is_terminal:
+                        break
+                    self._schedule_flush(session)
+            except asyncio.CancelledError:
+                pass
+            finally:
+                session.process_panel_ticker = None
+
+        session.process_panel_ticker = asyncio.get_running_loop().create_task(tick())
 
     async def _maybe_rollover_tool_segment(
         self,

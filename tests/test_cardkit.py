@@ -877,3 +877,10 @@ class TestFinalAnswerBoundaryIsLastTool:
         assert "我先查一下" in str(outer) and "晚到的思考" in str(outer)
         top_md = [e["content"] for e in card["body"]["elements"] if e.get("tag") == "markdown"]
         assert top_md == ["最终"]
+
+
+def test_running_process_title_uses_whole_seconds() -> None:
+    from hermes_lark_streaming.cardkit.builder import _process_title
+
+    assert _process_title(1, 2, 0, 5400, running=True) == "💭 1 · 🔧 2 · 5s ⏳"
+    assert _process_title(0, 0, 0, 0, running=True) == "⏳"

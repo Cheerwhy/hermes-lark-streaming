@@ -103,6 +103,7 @@ class StreamCardController(StreamingController):
         self._pending_tools: OrderedDict[int, Turn] = OrderedDict()
 
     def _cleanup_session(self, session: CardSession) -> None:
+        session.stop_process_ticker()
         session.flush.mark_completed()
         if session.image_resolver:
             session.image_resolver.cancel_pending()
