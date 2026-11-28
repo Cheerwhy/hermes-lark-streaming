@@ -191,8 +191,15 @@ def _build_tool_step_detail(step: ToolDisplayStep) -> dict | None:
 def _build_tool_step_output(step: ToolDisplayStep) -> dict | None:
     error_block = step.get("error_block")
     result_block = step.get("result_block")
+    input_block = step.get("input_block")  # 本地补丁：工具输入参数
 
     lines: list[str] = []
+    if input_block:
+        lines.append("**Input**")
+        lines.append(
+            input_block.get("fenced")
+            or _format_code_block(input_block.get("content", ""), input_block.get("language", "json"))
+        )
     if error_block:
         lines.append("**Error**")
         lines.append(

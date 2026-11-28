@@ -393,3 +393,59 @@ async def test_empty_tool_result_shows_no_block(controller):
     steps = await _run_tool(controller, "   ")
     assert steps[0]["result_block"] is None
     await controller.close()
+
+
+# ---- 本地补丁：工具 Input 块 ----
+
+async def _start_tool(controller, args, call_id="a"):
+    await controller.frame("t", "chat", "", reply_to="in", source_id="in")
+    payload = {"tool_name": "terminal", "tool_call_id": call_id}
+    if args is not None:
+        payload["args"] = args
+    await controller.observe("in", "tool_start", payload)
+    return controller.turns["t"].session.tool_use.build_display_steps()[0]
+
+
+@pytest.mark.asyncio
+async def test_tool_input_block_shows_redacted_args(controller):
+    step = await _start_tool(controller, {"command": "ls -la", "api_key": "sk-abcdef1234567890abcdef"})
+    content = step["input_block"]["content"]
+    assert '"command": "ls -la"' in content
+    assert "sk-abcdef1234567890abcdef" not in content
+    assert step["detail"] == "ls -la"  # 原有一行摘要保留
+    await controller.close()
+
+
+@pytest.mark.asyncio
+async def test_tool_input_block_truncated(controller):
+    step = await _start_tool(controller, {"code": "y" * 2000})
+    content = step["input_block"]["content"]
+    assert "y" * 400 in content and "y" * 2000 not in content
+    assert "已截断" in content
+    await controller.close()
+
+
+@pytest.mark.asyncio
+async def test_tool_input_block_absent_without_args(controller):
+    step = await _start_tool(controller, None)
+    assert step["input_block"] is None
+    await controller.close()
+
+
+@pytest.mark.asyncio
+async def test_tool_input_block_absent_for_empty_args(controller):
+    step = await _start_tool(controller, {})
+    assert step["input_block"] is None
+    await controller.close()
+
+
+@pytest.mark.asyncio
+async def test_tool_input_hidden_when_chars_zero(tmp_path):
+    cfg = Config(tmp_path, extra={"card": {"tool_result_chars": 0}})
+    client = create_autospec(FeishuClient, instance=True)
+    client.cardkit_create.return_value = "card"
+    client.reply_card_by_id.return_value = "message"
+    controller = StreamCardController(cfg, client)
+    step = await _start_tool(controller, {"command": "ls"})
+    assert step["input_block"] is None
+    await controller.close()

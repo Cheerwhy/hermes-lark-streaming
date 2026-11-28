@@ -46,8 +46,8 @@ def estimate_tool_elements(start: int, end: int, all_steps: list[ToolDisplayStep
         count += 3  # title: div + standard_icon + lark_md
         if step.get("detail"):
             count += 2  # detail: div + plain_text
-        if step.get("result_block") or step.get("error_block"):
-            count += 2  # output: div + lark_md
+        if step.get("input_block") or step.get("result_block") or step.get("error_block"):
+            count += 2  # output: div + lark_md（本地补丁：Input 与 Result/Error 共用该 div）
     return count
 
 

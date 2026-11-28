@@ -14,7 +14,7 @@ from hermes_lark_streaming.streaming.segments import Segment, SegmentType
 from hermes_lark_streaming.streaming.tooluse import ToolDisplayStep
 
 
-def _step(*, detail: str = "", result: bool = False, error: bool = False) -> ToolDisplayStep:
+def _step(*, detail: str = "", result: bool = False, error: bool = False, inp: bool = False) -> ToolDisplayStep:
     return {
         "name": "read",
         "title": "Read",
@@ -26,6 +26,7 @@ def _step(*, detail: str = "", result: bool = False, error: bool = False) -> Too
         "elapsed_ms": 0,
         "result_block": {"language": "text", "content": "ok", "fenced": "ok"} if result else None,
         "error_block": {"language": "text", "content": "boom", "fenced": "boom"} if error else None,
+        "input_block": {"language": "json", "content": "{}", "fenced": "{}"} if inp else None,
     }
 
 
@@ -78,3 +79,10 @@ def test_find_tool_split_offset_returns_none_for_single_step() -> None:
     seg = Segment(SegmentType.TOOL, "tool")
 
     assert find_tool_split_offset(base_count=1, seg=seg, all_steps=[_step()]) is None
+
+
+def test_estimate_tool_elements_counts_input_block() -> None:
+    """本地补丁：只有 Input 块的步骤也要计入输出 div 的 2 个元素."""
+    assert estimate_tool_elements(0, 1, [_step(inp=True)]) == estimate_tool_elements(0, 1, [_step()]) + 2
+    # Input 与 Result 共用同一个 div，不重复计数
+    assert estimate_tool_elements(0, 1, [_step(inp=True, result=True)]) == estimate_tool_elements(0, 1, [_step(result=True)])

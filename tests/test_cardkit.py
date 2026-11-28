@@ -11,6 +11,7 @@ from hermes_lark_streaming.cardkit.builder import (
     _build_header,
     _build_reasoning_panel,
     _build_tool_panel,
+    _build_tool_step_output,
     _compact,
     _escape_md,
     _format_elapsed,
@@ -26,6 +27,7 @@ from hermes_lark_streaming.cardkit.markdown import (
     optimize_markdown_style,
 )
 from hermes_lark_streaming.streaming.segments import Segment
+from hermes_lark_streaming.streaming.tooluse import _fenced_block
 
 # --- Markdown 优化 ---
 
@@ -643,3 +645,35 @@ class TestCompleteCardFooter:
         )
         tags = [e.get("tag") for e in card["body"]["elements"]]
         assert "hr" not in tags
+
+
+class TestToolStepInputBlock:
+    """本地补丁：工具步骤 Input 块."""
+
+    @staticmethod
+    def _step(**blocks):
+        base = {"name": "terminal", "title": "Terminal", "status": "success", "detail": "", "output": "",
+                "error": "", "icon": "tool", "elapsed_ms": 0,
+                "input_block": None, "result_block": None, "error_block": None}
+        base.update(blocks)
+        return base
+
+    def test_input_only(self) -> None:
+        out = _build_tool_step_output(self._step(input_block=_fenced_block("json", '{"a": 1}')))
+        assert out is not None
+        assert "**Input**" in out["text"]["content"]
+
+    def test_input_before_result(self) -> None:
+        out = _build_tool_step_output(self._step(
+            input_block=_fenced_block("json", '{"a": 1}'), result_block=_fenced_block("text", "ok")))
+        content = out["text"]["content"]
+        assert content.index("**Input**") < content.index("**Result**")
+
+    def test_input_before_error(self) -> None:
+        out = _build_tool_step_output(self._step(
+            input_block=_fenced_block("json", '{"a": 1}'), error_block=_fenced_block("text", "boom")))
+        content = out["text"]["content"]
+        assert content.index("**Input**") < content.index("**Error**")
+
+    def test_no_blocks_returns_none(self) -> None:
+        assert _build_tool_step_output(self._step()) is None

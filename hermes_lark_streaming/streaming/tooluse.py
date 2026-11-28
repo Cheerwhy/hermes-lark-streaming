@@ -34,6 +34,7 @@ class ToolDisplayStep(TypedDict):
     elapsed_ms: float
     result_block: ToolBlock | None
     error_block: ToolBlock | None
+    input_block: ToolBlock | None  # 本地补丁：工具输入参数
 
 
 @dataclass
@@ -45,6 +46,7 @@ class ToolStep:
     error: str = ""
     result_block: ToolBlock | None = None
     error_block: ToolBlock | None = None
+    input_block: ToolBlock | None = None  # 本地补丁：工具输入参数
     started_at: float = 0.0
     elapsed_ms: float = 0.0
 
@@ -246,12 +248,17 @@ class ToolUseTracker:
         self._session: ToolSession | None = None
         self._max_steps = max_steps
 
-    def record_start(self, name: str, detail: str = "") -> ToolStep | None:
+    def record_start(self, name: str, detail: str = "", input_text: str = "") -> ToolStep | None:
         if self._session is None:
             self._session = ToolSession()
         if len(self._session.steps) >= self._max_steps:
             return None
-        step = ToolStep(name=name, status=ToolStatus.RUNNING, detail=detail, started_at=time.time())
+        desc = _resolve_tool_descriptor(name)
+        sanitizer = desc.get("sanitizer") if desc else None
+        step = ToolStep(
+            name=name, status=ToolStatus.RUNNING, detail=detail, started_at=time.time(),
+            input_block=_build_display_block(input_text, "json", sanitizer=sanitizer) if input_text else None,
+        )
         self._session.steps.append(step)
         return step
 
@@ -309,6 +316,7 @@ class ToolUseTracker:
                     "elapsed_ms": s.elapsed_ms,
                     "result_block": None if (desc and desc.get("no_result")) else s.result_block,
                     "error_block": s.error_block,
+                    "input_block": s.input_block,
                 }
             )
         return steps

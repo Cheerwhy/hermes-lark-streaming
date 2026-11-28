@@ -23,8 +23,8 @@ from .streaming.tooluse import ToolStatus, ToolStep, redact_inline_secrets
 _logger = logging.getLogger(__name__)
 
 
-def _result_preview(result: Any, limit: int) -> str:
-    """本地补丁：工具成功结果的卡片预览——JSON 美化、Hermes 核心脱敏、按字数截断并注明总长."""
+def _payload_preview(result: Any, limit: int) -> str:
+    """本地补丁：工具输入参数 / 成功结果的卡片预览——JSON 美化、Hermes 核心脱敏、按字数截断并注明总长."""
     if limit <= 0 or result is None:
         return ""
     if isinstance(result, (dict, list)):
@@ -271,7 +271,11 @@ class StreamCardController(StreamingController):
             args = payload.get("args") or {}
             detail = next((str(args[k]) for k in ("command", "path", "query", "url") if args.get(k)), "")
             detail = " ".join(redact_inline_secrets(detail).split())
-            step = tracker.record_start(name, detail[:200] + ("…" if len(detail) > 200 else ""))
+            # 本地补丁：完整参数脱敏截断后作为 Input 块（tool_result_chars=0 时不展示）
+            input_text = _payload_preview(args, self._cfg.tool_result_chars) if args else ""
+            step = tracker.record_start(
+                name, detail[:200] + ("…" if len(detail) > 200 else ""), input_text=input_text,
+            )
             if step is not None:
                 turn.tools[call_id] = step
         else:
@@ -292,7 +296,7 @@ class StreamCardController(StreamingController):
                 if len(error_text) > 200:
                     error_text = error_text[:200] + "…"
             # 本地补丁：成功结果脱敏后截断预览入卡（tool_result_chars=0 时保持上游的不展示）
-            output = "" if error else _result_preview(payload.get("result"), self._cfg.tool_result_chars)
+            output = "" if error else _payload_preview(payload.get("result"), self._cfg.tool_result_chars)
             tracker.record_end(name, target=step, error=error_text, output=output)
             step.elapsed_ms = float(payload.get("duration_ms") or (time.time() - step.started_at) * 1000)
             if step.name == "clarify" and turn.clarify_prompt is not None:
