@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+import contextlib
 import json
 import logging
 import time
@@ -32,10 +33,8 @@ def _payload_preview(result: Any, limit: int) -> str:
     else:
         text = str(result).replace("\r\n", "\n").strip()
         if text[:1] in "{[":
-            try:
+            with contextlib.suppress(ValueError):
                 text = json.dumps(json.loads(text), ensure_ascii=False, indent=2)
-            except ValueError:
-                pass
     if not text.strip():
         return ""
     try:
@@ -46,7 +45,7 @@ def _payload_preview(result: Any, limit: int) -> str:
         _logger.debug("core redaction unavailable", exc_info=True)
     text = redact_inline_secrets(text)
     if len(text) > limit:
-        text = f"{text[:limit]}\n… (共 {len(text)} 字，已截断)"
+        text = f"{text[:limit]}\n… (共 {len(text)} 字, 已截断)"
     return text
 
 

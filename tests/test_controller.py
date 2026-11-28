@@ -381,7 +381,9 @@ async def test_tool_result_dict_payload_is_supported(controller):
 
 @pytest.mark.asyncio
 async def test_tool_result_secrets_are_redacted(controller):
-    steps = await _run_tool(controller, '{"api_key": "sk-abcdef1234567890abcdef", "token=ghp_abcdefghijklmnopqrstuvwxyz0123456789": 1}')
+    steps = await _run_tool(
+        controller, '{"api_key": "sk-abcdef1234567890abcdef", "token=ghp_abcdefghijklmnopqrstuvwxyz0123456789": 1}',
+    )
     content = steps[0]["result_block"]["content"]
     assert "sk-abcdef1234567890abcdef" not in content
     assert "ghp_abcdefghijklmnopqrstuvwxyz0123456789" not in content

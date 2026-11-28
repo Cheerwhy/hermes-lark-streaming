@@ -85,4 +85,5 @@ def test_estimate_tool_elements_counts_input_block() -> None:
     """本地补丁：只有 Input 块的步骤也要计入输出 div 的 2 个元素."""
     assert estimate_tool_elements(0, 1, [_step(inp=True)]) == estimate_tool_elements(0, 1, [_step()]) + 2
     # Input 与 Result 共用同一个 div，不重复计数
-    assert estimate_tool_elements(0, 1, [_step(inp=True, result=True)]) == estimate_tool_elements(0, 1, [_step(result=True)])
+    with_input = estimate_tool_elements(0, 1, [_step(inp=True, result=True)])
+    assert with_input == estimate_tool_elements(0, 1, [_step(result=True)])
