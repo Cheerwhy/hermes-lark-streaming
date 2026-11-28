@@ -852,3 +852,28 @@ class TestDetailNotDuplicatedWithInput:
 
         els = _build_tool_step_elements({**_step(), "detail": "ls -la"})
         assert any("ls -la" in str(e) for e in els)
+
+
+class TestFinalAnswerBoundaryIsLastTool:
+    """线上复现：思考整段晚于正文到达（段序 [正文, 思考]），完成态不能把整段正文折叠进面板."""
+
+    def test_reasoning_arriving_after_answer_keeps_answer_on_top(self) -> None:
+        card = build_complete_card(
+            segments=[_seg("answer", "FULL ANSWER"), _seg("reasoning", "think")],
+            all_tool_steps=[], footer_enabled=False,
+        )
+        outer = _outer(card)
+        assert "think" in str(outer) and "FULL ANSWER" not in str(outer)
+        top_md = [e["content"] for e in card["body"]["elements"] if e.get("tag") == "markdown"]
+        assert top_md == ["FULL ANSWER"]
+
+    def test_late_reasoning_after_final_answer_with_tools(self) -> None:
+        card = build_complete_card(
+            segments=[_seg("answer", "我先查一下"), _seg("tool", tool_offset=0, tool_end_offset=1),
+                      _seg("answer", "最终"), _seg("reasoning", "晚到的思考")],
+            all_tool_steps=[_step()], footer_enabled=False,
+        )
+        outer = _outer(card)
+        assert "我先查一下" in str(outer) and "晚到的思考" in str(outer)
+        top_md = [e["content"] for e in card["body"]["elements"] if e.get("tag") == "markdown"]
+        assert top_md == ["最终"]

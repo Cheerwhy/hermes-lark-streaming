@@ -409,17 +409,20 @@ def _tool_steps(seg: Segment, all_tool_steps: list[ToolDisplayStep]) -> list[Too
 def _split_process_and_final(
     segments: list[Segment], all_tool_steps: list[ToolDisplayStep], *, show_tool_use: bool = True,
 ) -> tuple[list[Segment], list[Segment]]:
-    """拆成（过程段, 最终回答段）：最终回答 = 最后一个**会渲染**的思考/工具段之后的回答段.
+    """拆成（过程段, 最终回答段）.
 
-    被隐藏（show_tool_use=False）或步骤为空的工具段不作分界，避免完整回答被藏进面板。
+    最终回答 = 最后一个**会渲染**的工具段之后的回答段；思考段无论何时到达都算过程。
+    同一次模型调用里思考必然先于正文，只有工具调用才开启下一轮，所以分界只看工具：
+    思考经插件 hook 后台队列转发，可能整段晚于正文到达，不能拿它当分界。
+    被隐藏（show_tool_use=False）或步骤为空的工具段不作分界。
     """
-    last = -1
+    last_tool = -1
     for i, seg in enumerate(segments):
-        if (seg.type == SegmentType.REASONING and seg.text) or (
-            seg.type == SegmentType.TOOL and show_tool_use and _tool_steps(seg, all_tool_steps)
-        ):
-            last = i
-    return segments[: last + 1], [s for s in segments[last + 1:] if s.type == SegmentType.ANSWER]
+        if seg.type == SegmentType.TOOL and show_tool_use and _tool_steps(seg, all_tool_steps):
+            last_tool = i
+    process = [s for i, s in enumerate(segments) if s.type != SegmentType.ANSWER or i < last_tool]
+    final = [s for i, s in enumerate(segments) if s.type == SegmentType.ANSWER and i > last_tool]
+    return process, final
 
 
 def _answer_elements(text: str, body_text_size: str) -> list[dict]:
