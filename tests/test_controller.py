@@ -559,3 +559,23 @@ async def test_late_reasoning_tail_does_not_fold_answer(tmp_path):
     outer = card["body"]["elements"][0]
     assert outer["tag"] == "collapsible_panel" and "正文" not in str(outer)
     assert "想了很多尾巴" in str(outer)
+
+
+@pytest.mark.asyncio
+async def test_streaming_panels_sent_collapsed(tmp_path):
+    """用户要求：生成过程中新增的思考、工具面板默认折叠."""
+    cfg = Config(tmp_path, extra={"card": {"show_reasoning": True}})
+    client = create_autospec(FeishuClient, instance=True)
+    client.cardkit_create.return_value = "card"
+    client.reply_card_by_id.return_value = "message"
+    controller = StreamCardController(cfg, client)
+    await controller.frame("t", "chat", "", reply_to="in", source_id="in")
+    session = controller.turns["t"].session
+    await controller.observe("in", "reasoning", {"kind": "reasoning", "delta": "think", "iteration": 1})
+    await controller.observe("in", "tool_start", {"tool_name": "terminal", "tool_call_id": "1"})
+    await session.flush.flush_now(lambda: controller._do_flush(session))
+    added = [a["params"]["elements"][0] for call in client.cardkit_batch_update.call_args_list
+             for a in call.args[1] if a.get("action") == "add_elements"]
+    panels = [e for e in added if e.get("tag") == "collapsible_panel"]
+    assert len(panels) == 2 and all(p["expanded"] is False for p in panels)
+    await controller.close()

@@ -93,3 +93,30 @@ def test_estimate_skips_detail_when_input_block_present() -> None:
     """detail 在有 Input 块时不渲染，估算也不再计入."""
     with_detail = estimate_tool_elements(0, 1, [_step(detail="ls", inp=True)])
     assert with_detail == estimate_tool_elements(0, 1, [_step(inp=True)])
+
+
+# ---- 用户要求：发送后思考、工具面板默认折叠，手动点开才展示 ----
+from hermes_lark_streaming.streaming.segment_helper import build_add_segment_action  # noqa: E402
+
+
+def _added_element(seg: Segment, steps: list, **kwargs) -> dict:
+    return build_add_segment_action(seg, steps, **kwargs)["params"]["elements"][0]
+
+
+def test_streaming_reasoning_panel_collapsed_by_default() -> None:
+    seg = Segment(SegmentType.REASONING, "reasoning_0")
+    seg.text_el_id = "reasoning_0_text"
+    assert _added_element(seg, [])["expanded"] is False
+
+
+def test_streaming_tool_panel_collapsed_by_default() -> None:
+    seg = Segment(SegmentType.TOOL, "tool_0")
+    assert _added_element(seg, [_step()])["expanded"] is False
+
+
+def test_streaming_panels_follow_panel_expanded() -> None:
+    reasoning = Segment(SegmentType.REASONING, "reasoning_0")
+    reasoning.text_el_id = "reasoning_0_text"
+    tool = Segment(SegmentType.TOOL, "tool_0")
+    assert _added_element(reasoning, [], panel_expanded=True)["expanded"] is True
+    assert _added_element(tool, [_step()], panel_expanded=True)["expanded"] is True

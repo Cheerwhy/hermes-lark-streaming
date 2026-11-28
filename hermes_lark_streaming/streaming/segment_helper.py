@@ -72,13 +72,18 @@ def find_tool_split_offset(
 
 def build_add_segment_action(
     seg: Segment, all_steps: list[ToolDisplayStep], *, text_size: str = "normal_v2",
+    panel_expanded: bool = False,
 ) -> dict[str, Any]:
-    """构造新增 segment 元素的 batch action."""
+    """构造新增 segment 元素的 batch action.
+
+    本地补丁：思考、工具面板按 panel_expanded 决定初始展开（默认折叠，手动点开才展示）。
+    后续 partial_update 只更新 header/elements，不会把用户手动点开的面板收回。
+    """
     if seg.type == SegmentType.REASONING:
         element = _build_reasoning_panel(
             " ",
             seg.elapsed_ms,
-            expanded=True,
+            expanded=panel_expanded,
             element_id=seg.el_id,
             text_element_id=seg.text_el_id,
         )
@@ -87,7 +92,7 @@ def build_add_segment_action(
     elif seg.type == SegmentType.TOOL:
         start = seg.tool_offset
         end = seg.tool_end_offset if seg.tool_end_offset else len(all_steps)
-        element = _build_tool_panel(all_steps[start:end], element_id=seg.el_id)
+        element = _build_tool_panel(all_steps[start:end], expanded=panel_expanded, element_id=seg.el_id)
     else:
         raise ValueError(f"unsupported segment type: {seg.type}")
 
