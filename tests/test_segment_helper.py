@@ -87,3 +87,9 @@ def test_estimate_tool_elements_counts_input_block() -> None:
     # Input 与 Result 共用同一个 div，不重复计数
     with_input = estimate_tool_elements(0, 1, [_step(inp=True, result=True)])
     assert with_input == estimate_tool_elements(0, 1, [_step(result=True)])
+
+
+def test_estimate_skips_detail_when_input_block_present() -> None:
+    """detail 在有 Input 块时不渲染，估算也不再计入."""
+    with_detail = estimate_tool_elements(0, 1, [_step(detail="ls", inp=True)])
+    assert with_detail == estimate_tool_elements(0, 1, [_step(inp=True)])

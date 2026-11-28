@@ -143,7 +143,8 @@ def _build_tool_panel(
 
 def _build_tool_step_elements(step: ToolDisplayStep) -> list[dict]:
     elements: list[dict] = [_build_tool_step_title(step)]
-    detail = _build_tool_step_detail(step)
+    # 本地补丁：有 Input 块时一行 detail 摘要与之重复，不再显示
+    detail = None if step.get("input_block") else _build_tool_step_detail(step)
     if detail:
         elements.append(detail)
     output = _build_tool_step_output(step)

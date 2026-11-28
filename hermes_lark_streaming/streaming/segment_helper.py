@@ -44,7 +44,7 @@ def estimate_tool_elements(start: int, end: int, all_steps: list[ToolDisplayStep
     count = 3  # panel/header 基础元素
     for step in steps:
         count += 3  # title: div + standard_icon + lark_md
-        if step.get("detail"):
+        if step.get("detail") and not step.get("input_block"):
             count += 2  # detail: div + plain_text
         if (step.get("input_block") or step.get("result_block") or step.get("error_block")
                 or step.get("blocks_omitted")):

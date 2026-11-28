@@ -835,3 +835,20 @@ class TestFinalReviewFixes:
     def test_omitted_blocks_render_a_note(self) -> None:
         out = _build_tool_step_output({**_step(), "blocks_omitted": True})
         assert out is not None and "已省略" in out["text"]["content"]
+
+
+class TestDetailNotDuplicatedWithInput:
+    """用户反馈：有 Input 块时不再重复显示一行 detail 摘要."""
+
+    def test_detail_hidden_when_input_block_present(self) -> None:
+        from hermes_lark_streaming.cardkit.builder import _build_tool_step_elements
+
+        step = {**_step(), "detail": "ls -la", "input_block": _fenced_block("json", '{"command": "ls -la"}')}
+        els = _build_tool_step_elements(step)
+        assert sum("ls -la" in str(e) for e in els) == 1  # 只在 Input 块里出现一次
+
+    def test_detail_kept_without_input_block(self) -> None:
+        from hermes_lark_streaming.cardkit.builder import _build_tool_step_elements
+
+        els = _build_tool_step_elements({**_step(), "detail": "ls -la"})
+        assert any("ls -la" in str(e) for e in els)
