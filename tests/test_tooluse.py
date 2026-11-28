@@ -335,3 +335,33 @@ class TestToolUseTracker:
         tracker.record_end("read", output="ok")
         steps = tracker.build_display_steps()
         assert steps[0]["elapsed_ms"] == pytest.approx(2500.0)
+
+
+# ---- 终审修复：工具块字节预算 ----
+from hermes_lark_streaming.streaming.tooluse import TOOL_BLOCK_BYTES_BUDGET  # noqa: E402
+
+
+def _block_bytes(step) -> int:
+    return sum(len((step.get(k) or {}).get("content", "").encode()) for k in ("input_block", "result_block"))
+
+
+def test_display_steps_respect_block_budget():
+    tracker = ToolUseTracker()
+    for _ in range(30):
+        step = tracker.record_start("terminal", "cmd", input_text="参" * 500)
+        tracker.record_end("terminal", target=step, output="果" * 500)
+    steps = tracker.build_display_steps()
+    assert sum(_block_bytes(s) for s in steps) <= TOOL_BLOCK_BYTES_BUDGET
+    assert steps[0]["input_block"] is not None and steps[0]["result_block"] is not None
+    assert steps[-1]["input_block"] is None and steps[-1]["result_block"] is None
+    assert steps[-1]["blocks_omitted"] is True and steps[0]["blocks_omitted"] is False
+
+
+def test_error_block_exempt_from_budget():
+    tracker = ToolUseTracker()
+    for _ in range(30):
+        step = tracker.record_start("terminal", "cmd", input_text="参" * 500)
+        tracker.record_end("terminal", target=step, output="果" * 500)
+    failing = tracker.record_start("terminal", "cmd")
+    tracker.record_end("terminal", target=failing, error="boom")
+    assert tracker.build_display_steps()[-1]["error_block"] is not None

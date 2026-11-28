@@ -35,6 +35,7 @@ class ToolDisplayStep(TypedDict):
     result_block: ToolBlock | None
     error_block: ToolBlock | None
     input_block: ToolBlock | None  # 本地补丁：工具输入参数
+    blocks_omitted: bool  # 本地补丁：超出字节预算，Input/Result 已省略
 
 
 @dataclass
@@ -58,7 +59,8 @@ class ToolSession:
 
 _SENSITIVE_NAME_RE = re.compile(
     r"token|secret|password|api[_-]?key|authorization|cookie|credential"
-    r"|bearer|session[_-]?id|client[_-]?secret|access[_-]?key",
+    r"|bearer|session[_-]?id|client[_-]?secret|access[_-]?key"
+    r"|\bak\b|\bsk\b|passwd|\bpwd\b",  # 本地补丁：--ak/--sk、passwd/pwd
     re.IGNORECASE,
 )
 
@@ -238,6 +240,15 @@ def _fenced_block(language: str, content: str) -> ToolBlock:
     return {"language": language, "content": content, "fenced": f"{fence}{language}\n{content}\n{fence}"}
 
 
+# 本地补丁：一个回合内 Input/Result 块内容的 UTF-8 字节总预算。飞书卡片 JSON 上限 30KB，
+# 还要留给正文、思考、面板结构；超出预算的后续步骤只保留标题和 detail。Error 块不计入。
+TOOL_BLOCK_BYTES_BUDGET = 9000
+
+
+def _block_bytes(block: ToolBlock | None) -> int:
+    return len(block["content"].encode()) if block else 0
+
+
 class ToolUseTracker:
     """追踪当前消息中的工具调用步骤.
 
@@ -297,7 +308,13 @@ class ToolUseTracker:
         if self._session is None:
             return []
         steps: list[ToolDisplayStep] = []
+        budget = TOOL_BLOCK_BYTES_BUDGET
         for s in self._session.steps:
+            no_result = (_resolve_tool_descriptor(s.name) or {}).get("no_result")
+            result_block = None if no_result else s.result_block
+            cost = _block_bytes(s.input_block) + _block_bytes(result_block)
+            omitted = cost > budget
+            budget = 0 if omitted else budget - cost
             desc = _resolve_tool_descriptor(s.name)
             base_title = desc["title"] if desc else _humanize_tool_name(s.name)
             if s.elapsed_ms > 0:
@@ -314,9 +331,10 @@ class ToolUseTracker:
                     "error": s.error,
                     "icon": desc["icon"] if desc else "setting-inter_outlined",
                     "elapsed_ms": s.elapsed_ms,
-                    "result_block": None if (desc and desc.get("no_result")) else s.result_block,
+                    "result_block": None if omitted else result_block,
                     "error_block": s.error_block,
-                    "input_block": s.input_block,
+                    "input_block": None if omitted else s.input_block,
+                    "blocks_omitted": omitted and cost > 0,
                 }
             )
         return steps

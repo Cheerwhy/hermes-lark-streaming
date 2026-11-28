@@ -6,6 +6,7 @@ import asyncio
 import contextlib
 import json
 import logging
+import re
 import time
 from collections import OrderedDict
 from dataclasses import dataclass, field
@@ -24,28 +25,57 @@ from .streaming.tooluse import ToolStatus, ToolStep, redact_inline_secrets
 _logger = logging.getLogger(__name__)
 
 
-def _payload_preview(result: Any, limit: int) -> str:
-    """本地补丁：工具输入参数 / 成功结果的卡片预览——JSON 美化、Hermes 核心脱敏、按字数截断并注明总长."""
-    if limit <= 0 or result is None:
-        return ""
-    if isinstance(result, (dict, list)):
-        text = json.dumps(result, ensure_ascii=False, indent=2)
-    else:
-        text = str(result).replace("\r\n", "\n").strip()
-        if text[:1] in "{[":
-            with contextlib.suppress(ValueError):
-                text = json.dumps(json.loads(text), ensure_ascii=False, indent=2)
-    if not text.strip():
-        return ""
+# 本地补丁：插件与宿主规则都覆盖不到的凭证写法
+_QUERY_SECRET_RE = re.compile(
+    r"([?&](?:access_token|token|api_?key|key|secret|sig|signature|password|passwd|ak|sk|auth)=)[^&#\s\"']+",
+    re.IGNORECASE,
+)
+# -p<密码>（mysql 风格）：至少 4 个字符且含数字/大写/符号，避免误伤 -pv、-pr 这类组合参数
+_ATTACHED_PASSWORD_RE = re.compile(r"(^|\s)(-p)(?=[^\s/.~-])(?=\S*[A-Z0-9!@#$%^&*])\S{4,}")
+_NAME_VALUE_SECRET_RE = re.compile(
+    r'("name"\s*:\s*"[^"]*(?:key|token|secret|password|auth|cookie)[^"]*"\s*,\s*"value"\s*:\s*")[^"]*(")',
+    re.IGNORECASE,
+)
+# 超过这个长度的原文先粗截断，再做 JSON 美化和正则脱敏，避免在网关事件循环上处理整份大结果
+_PREVIEW_PRETTY_MAX = 64 * 1024
+
+
+def _redact_for_card(text: str) -> str:
+    """发到飞书前的统一脱敏：Hermes 核心规则（强制、含 URL 凭证）+ 插件规则 + 补充规则."""
     try:
         from agent.redact import redact_sensitive_text
 
-        text = redact_sensitive_text(text, force=True)
+        text = redact_sensitive_text(text, force=True, redact_url_credentials=True)
     except Exception:  # 宿主脱敏不可用时退回插件自带规则
         _logger.debug("core redaction unavailable", exc_info=True)
     text = redact_inline_secrets(text)
-    if len(text) > limit:
-        text = f"{text[:limit]}\n… (共 {len(text)} 字, 已截断)"
+    text = _QUERY_SECRET_RE.sub(r"\1[redacted]", text)
+    text = _ATTACHED_PASSWORD_RE.sub(r"\1\2[redacted]", text)
+    return _NAME_VALUE_SECRET_RE.sub(r"\1[redacted]\2", text)
+
+
+def _payload_preview(result: Any, limit: int) -> str:
+    """本地补丁：工具输入参数 / 成功结果的卡片预览——JSON 美化、统一脱敏、按字数截断并注明总长."""
+    if limit <= 0 or result is None:
+        return ""
+    if isinstance(result, (dict, list)):
+        raw = json.dumps(result, ensure_ascii=False, indent=2, default=str)
+    else:
+        raw = str(result).replace("\r\n", "\n").strip()
+    total = len(raw)
+    if total > _PREVIEW_PRETTY_MAX:
+        text = raw[: limit * 4 + 4096]
+    else:
+        text = raw
+        if text[:1] in "{[" and not isinstance(result, (dict, list)):
+            with contextlib.suppress(ValueError):
+                text = json.dumps(json.loads(text), ensure_ascii=False, indent=2)
+            total = len(text)
+    if not text.strip():
+        return ""
+    text = _redact_for_card(text)
+    if len(text) > limit or total > len(text):
+        text = f"{text[:limit]}\n… (共 {max(total, len(text))} 字, 已截断)"
     return text
 
 
@@ -288,7 +318,7 @@ class StreamCardController(StreamingController):
             error = bool(payload.get("is_error")) or payload.get("status") in {"error", "failed"}
             error_text = ""
             if error:
-                error_text = redact_inline_secrets(
+                error_text = _redact_for_card(
                     str(payload.get("error_message") or payload.get("result") or "Tool failed")
                 )
                 error_text = " ".join(error_text.split())

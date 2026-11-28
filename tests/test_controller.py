@@ -451,3 +451,54 @@ async def test_tool_input_hidden_when_chars_zero(tmp_path):
     step = await _start_tool(controller, {"command": "ls"})
     assert step["input_block"] is None
     await controller.close()
+
+
+# ---- 终审修复：脱敏加强 / 大结果性能 ----
+import time as _time  # noqa: E402
+
+from hermes_lark_streaming.controller import _payload_preview  # noqa: E402
+
+
+def test_preview_redacts_url_query_token():
+    out = _payload_preview("GET https://api.example.com/v1/items?access_token=abcd1234efgh5678ijkl&x=1", 500)
+    assert "abcd1234efgh5678ijkl" not in out
+    assert "api.example.com" in out
+
+
+def test_preview_redacts_ak_sk_flags():
+    out = _payload_preview("ve configure --ak AKLTabcdef123456 --sk WVdGabcdef123456", 500)
+    assert "AKLTabcdef123456" not in out and "WVdGabcdef123456" not in out
+
+
+def test_preview_redacts_attached_mysql_password_only():
+    assert "MyS3cret" not in _payload_preview("mysql -uroot -pMyS3cret db", 500)
+    assert _payload_preview("mkdir -p /tmp/x", 500) == "mkdir -p /tmp/x"
+
+
+def test_preview_redacts_name_value_header_pairs():
+    out = _payload_preview('{"headers": [{"name": "X-Api-Key", "value": "plainvalue123456"}]}', 500)
+    assert "plainvalue123456" not in out
+    assert "X-Api-Key" in out
+
+
+def test_preview_of_huge_payload_is_fast_and_bounded():
+    big = '{"rows": [' + ",".join(f'{{"id": {i}, "v": "{"x" * 40}"}}' for i in range(100_000)) + "]}"
+    start = _time.perf_counter()
+    out = _payload_preview(big, 500)
+    assert _time.perf_counter() - start < 0.5
+    assert len(out) < 600 and "已截断" in out
+
+
+@pytest.mark.asyncio
+async def test_error_text_uses_card_redaction(controller):
+    await controller.frame("t", "chat", "", reply_to="in", source_id="in")
+    await controller.observe("in", "tool_start", {"tool_name": "terminal", "tool_call_id": "e"})
+    await controller.observe("in", "tool_end", {"tool_name": "terminal", "tool_call_id": "e", "is_error": True,
+                                                "result": "curl https://x.io/a?token=abcd1234efgh5678ijkl failed"})
+    step = controller.turns["t"].session.tool_use.build_display_steps()[0]
+    assert "abcd1234efgh5678ijkl" not in step["error"]
+    await controller.close()
+
+
+def test_preview_keeps_combined_short_flags():
+    assert _payload_preview("mkdir -pv /tmp/x && cp -pr a b", 500) == "mkdir -pv /tmp/x && cp -pr a b"

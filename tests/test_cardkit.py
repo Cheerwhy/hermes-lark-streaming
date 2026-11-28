@@ -759,7 +759,8 @@ class TestProcessOuterPanel:
         assert outer["expanded"] is True
         assert outer["elements"][0]["expanded"] is True
 
-    def test_trailing_tool_without_answer_shows_done(self) -> None:
+    def test_trailing_tool_without_answer_has_no_done(self) -> None:
+        # 终审修复：有外层面板但没有最终回答（拆卡封存、审批中）时不写误导性的 "Done."
         card = build_complete_card(
             segments=[_seg("answer", "我先查一下"), _seg("tool", tool_offset=0, tool_end_offset=1)],
             all_tool_steps=[_step()], footer_enabled=False,
@@ -767,7 +768,7 @@ class TestProcessOuterPanel:
         outer = _outer(card)
         assert "我先查一下" in str(outer)
         top = card["body"]["elements"][1:]
-        assert any("Done" in str(e) or "完成" in str(e) for e in top)
+        assert not any("Done" in str(e) or "完成" in str(e) for e in top)
         assert not any("我先查一下" in str(e) for e in top)
 
     def test_seal_card_without_footer_data(self) -> None:
@@ -793,3 +794,44 @@ class TestProcessOuterPanel:
         )
         title = _title(_outer(card))
         assert "💭 1" in title and "🔧" not in title
+
+
+class TestFinalReviewFixes:
+    """终审修复：隐藏工具不作分界、卡片字节预算."""
+
+    def test_hidden_trailing_tool_does_not_hide_answer(self) -> None:
+        card = build_complete_card(
+            segments=[_seg("reasoning", "think"), _seg("answer", "FULL ANSWER"),
+                      _seg("tool", tool_offset=0, tool_end_offset=1)],
+            all_tool_steps=[_step()], show_tool_use=False, footer_enabled=False,
+        )
+        top_md = [e["content"] for e in card["body"]["elements"] if e.get("tag") == "markdown"]
+        assert top_md == ["FULL ANSWER"]
+        assert "FULL ANSWER" not in str(_outer(card))
+
+    def test_empty_tool_slice_is_not_a_boundary(self) -> None:
+        card = build_complete_card(
+            segments=[_seg("answer", "A"), _seg("tool", tool_offset=5, tool_end_offset=5)],
+            all_tool_steps=[_step()], footer_enabled=False,
+        )
+        top_md = [e["content"] for e in card["body"]["elements"] if e.get("tag") == "markdown"]
+        assert top_md == ["A"]
+
+    def test_many_chinese_tool_steps_fit_card_size_limit(self) -> None:
+        import json
+
+        from hermes_lark_streaming.streaming.tooluse import ToolUseTracker
+
+        tracker = ToolUseTracker()
+        for _ in range(24):  # 约 24 步后流式阶段会按元素数拆卡
+            step = tracker.record_start("terminal", "kubectl get pods", input_text="参" * 500)
+            tracker.record_end("terminal", target=step, output="果" * 500)
+        card = build_complete_card(
+            segments=[_seg("tool", tool_offset=0, tool_end_offset=24), _seg("answer", "结论" * 200)],
+            all_tool_steps=tracker.build_display_steps(), footer_data={"duration": 30.0},
+        )
+        assert len(json.dumps(card, ensure_ascii=False).encode()) <= 30 * 1024
+
+    def test_omitted_blocks_render_a_note(self) -> None:
+        out = _build_tool_step_output({**_step(), "blocks_omitted": True})
+        assert out is not None and "已省略" in out["text"]["content"]

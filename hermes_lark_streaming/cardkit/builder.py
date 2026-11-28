@@ -213,6 +213,9 @@ def _build_tool_step_output(step: ToolDisplayStep) -> dict | None:
             or _format_code_block(result_block.get("content", ""), result_block.get("language", "json"))
         )
 
+    if step.get("blocks_omitted"):
+        lines.append("_Input/Result 已省略 (超出卡片大小预算)_")
+
     if not lines:
         return None
 
@@ -397,11 +400,23 @@ def _format_elapsed(ms: float) -> str:
 
 # ---- 本地补丁：过程外层统一面板 ----
 
-def _split_process_and_final(segments: list[Segment]) -> tuple[list[Segment], list[Segment]]:
-    """拆成（过程段, 最终回答段）：最终回答 = 最后一个有内容的思考/工具段之后的回答段."""
+def _tool_steps(seg: Segment, all_tool_steps: list[ToolDisplayStep]) -> list[ToolDisplayStep]:
+    end = seg.tool_end_offset if seg.tool_end_offset else len(all_tool_steps)
+    return all_tool_steps[seg.tool_offset:end]
+
+
+def _split_process_and_final(
+    segments: list[Segment], all_tool_steps: list[ToolDisplayStep], *, show_tool_use: bool = True,
+) -> tuple[list[Segment], list[Segment]]:
+    """拆成（过程段, 最终回答段）：最终回答 = 最后一个**会渲染**的思考/工具段之后的回答段.
+
+    被隐藏（show_tool_use=False）或步骤为空的工具段不作分界，避免完整回答被藏进面板。
+    """
     last = -1
     for i, seg in enumerate(segments):
-        if (seg.type == SegmentType.REASONING and seg.text) or seg.type == SegmentType.TOOL:
+        if (seg.type == SegmentType.REASONING and seg.text) or (
+            seg.type == SegmentType.TOOL and show_tool_use and _tool_steps(seg, all_tool_steps)
+        ):
             last = i
     return segments[: last + 1], [s for s in segments[last + 1:] if s.type == SegmentType.ANSWER]
 
@@ -499,7 +514,7 @@ def build_complete_card(
     """
     elements: list[dict] = []
     has_answer = False
-    process, final = _split_process_and_final(segments)
+    process, final = _split_process_and_final(segments, all_tool_steps, show_tool_use=show_tool_use)
 
     children: list[dict] = []
     reasoning_count = tool_count = failed_count = 0
@@ -514,9 +529,7 @@ def build_complete_card(
         elif seg.type == SegmentType.TOOL:
             if not show_tool_use:
                 continue
-            start = seg.tool_offset
-            end = seg.tool_end_offset if seg.tool_end_offset else len(all_tool_steps)
-            steps = all_tool_steps[start:end]
+            steps = _tool_steps(seg, all_tool_steps)
             if steps:
                 tool_count += len(steps)
                 failed_count += sum(1 for s in steps if s.get("status") == "error")
@@ -531,6 +544,8 @@ def build_complete_card(
             children, reasoning_count=reasoning_count, tool_count=tool_count,
             failed_count=failed_count, elapsed_ms=elapsed_ms, expanded=panel_expanded,
         ))
+        # 没有最终回答时（拆卡封存、审批中）不写 "Done."，状态由页脚表达
+        has_answer = True
     else:
         # 只有过渡文字而没有可展示的思考/工具（如工具被隐藏）：保持平铺
         elements.extend(children)
