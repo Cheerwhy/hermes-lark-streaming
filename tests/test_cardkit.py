@@ -395,6 +395,22 @@ def _seg(seg_type: str, text: str = "", **kwargs: int | float) -> Segment:
     return seg
 
 
+def _outer(card: dict) -> dict:
+    """本地补丁：完成态卡片顶层第一个元素是过程外层面板."""
+    first = card["body"]["elements"][0]
+    assert first.get("tag") == "collapsible_panel", first
+    return first
+
+
+def _step(status: str = "success", name: str = "terminal") -> dict:
+    return {**_STEP_RUNNING, "name": name, "title": name, "status": status, "input_block": None}
+
+
+def _title(panel: dict) -> str:
+    title = panel["header"]["title"]
+    return str(title.get("i18n_content") or "") + title.get("content", "")
+
+
 class TestBuildSegmentCompleteCard:
     def test_empty_segments_and_skipped_reasoning(self) -> None:
         """空 segments 渲染 Done；空 reasoning 被跳过."""
@@ -430,7 +446,8 @@ class TestBuildSegmentCompleteCard:
             segments=[_seg("tool", tool_offset=1, tool_end_offset=3)],
             all_tool_steps=steps,
         )
-        tool_elements = [e for e in card["body"]["elements"] if e.get("tag") == "collapsible_panel"]
+        outer = _outer(card)
+        tool_elements = [e for e in outer["elements"] if e.get("tag") == "collapsible_panel"]
         assert len(tool_elements) == 1
         assert len(tool_elements[0].get("elements", [])) == 2  # steps[1:3]
 
@@ -445,12 +462,14 @@ class TestBuildSegmentCompleteCard:
             ],
             all_tool_steps=[_STEP_SUCCESS, _STEP_RUNNING],
         )
-        contents = [str(e) for e in card["body"]["elements"]]
-        r1 = next(i for i, c in enumerate(contents) if "r1" in c)
-        a1 = next(i for i, c in enumerate(contents) if "a1" in c)
-        r2 = next(i for i, c in enumerate(contents) if "r2" in c)
-        a2 = next(i for i, c in enumerate(contents) if "a2" in c)
-        assert r1 < a1 < r2 < a2
+        # 本地补丁：r1/a1/工具/r2 进外层面板（保持时间顺序），只有最终回答 a2 在顶层
+        inner = [str(e) for e in _outer(card)["elements"]]
+        r1 = next(i for i, c in enumerate(inner) if "r1" in c)
+        a1 = next(i for i, c in enumerate(inner) if "a1" in c)
+        r2 = next(i for i, c in enumerate(inner) if "r2" in c)
+        assert r1 < a1 < r2
+        top = card["body"]["elements"]
+        assert top[1].get("tag") == "markdown" and top[1]["content"] == "a2"
 
     def test_tool_end_offset_zero_uses_all_steps(self) -> None:
         steps = [_STEP_SUCCESS, _STEP_RUNNING]
@@ -458,8 +477,8 @@ class TestBuildSegmentCompleteCard:
             segments=[_seg("tool", tool_offset=0, tool_end_offset=0)],
             all_tool_steps=steps,
         )
-        inner = next(e for e in card["body"]["elements"] if e.get("tag") == "collapsible_panel")["elements"]
-        assert len(inner) == 2
+        tool_panel = _outer(card)["elements"][0]
+        assert len(tool_panel["elements"]) == 2
 
     def test_complete_card_width_mode_default(self) -> None:
         card = build_complete_card(
@@ -677,3 +696,100 @@ class TestToolStepInputBlock:
 
     def test_no_blocks_returns_none(self) -> None:
         assert _build_tool_step_output(self._step()) is None
+
+
+class TestProcessOuterPanel:
+    """本地补丁：完成态把最终回答以外的过程收进外层统一折叠面板."""
+
+    def test_process_wrapped_in_outer_panel(self) -> None:
+        card = build_complete_card(
+            segments=[_seg("tool", tool_offset=0, tool_end_offset=1), _seg("reasoning", "think"),
+                      _seg("answer", "final")],
+            all_tool_steps=[_step()], footer_enabled=False,
+        )
+        els = card["body"]["elements"]
+        assert els[0]["tag"] == "collapsible_panel" and els[0]["expanded"] is False
+        inner = [e["tag"] for e in els[0]["elements"]]
+        assert inner == ["collapsible_panel", "collapsible_panel"]
+        assert "think" not in str(els[0]["elements"][0]) and "think" in str(els[0]["elements"][1])
+        assert els[1]["tag"] == "markdown" and els[1]["content"] == "final"
+        assert len(els) == 2
+
+    def test_interim_answer_goes_into_outer_panel(self) -> None:
+        card = build_complete_card(
+            segments=[_seg("answer", "我先查一下"), _seg("tool", tool_offset=0, tool_end_offset=1),
+                      _seg("answer", "最终")],
+            all_tool_steps=[_step()], footer_enabled=False,
+        )
+        outer = _outer(card)
+        assert "我先查一下" in str(outer)
+        top_md = [e["content"] for e in card["body"]["elements"] if e.get("tag") == "markdown"]
+        assert top_md == ["最终"]
+
+    def test_answer_only_has_no_outer_panel(self) -> None:
+        card = build_complete_card(segments=[_seg("answer", "hello")], all_tool_steps=[], footer_enabled=False)
+        assert not any(e.get("tag") == "collapsible_panel" for e in card["body"]["elements"])
+
+    def test_outer_title_counts_and_elapsed(self) -> None:
+        steps = [_step(), _step(), _step("error"), _step()]
+        card = build_complete_card(
+            segments=[_seg("reasoning", "r1"), _seg("tool", tool_offset=0, tool_end_offset=2),
+                      _seg("reasoning", "r2"), _seg("tool", tool_offset=2, tool_end_offset=4),
+                      _seg("answer", "done")],
+            all_tool_steps=steps, footer_data={"duration": 60.7}, footer_enabled=False,
+        )
+        title = _title(_outer(card))
+        assert "💭 2" in title and "🔧 4" in title and "❌ 1" in title
+        assert _format_elapsed(60700) in title
+
+    def test_outer_title_omits_zero_failures(self) -> None:
+        card = build_complete_card(
+            segments=[_seg("tool", tool_offset=0, tool_end_offset=1), _seg("answer", "ok")],
+            all_tool_steps=[_step()], footer_enabled=False,
+        )
+        title = _title(_outer(card))
+        assert "❌" not in title and "💭" not in title and "🔧 1" in title
+
+    def test_outer_panel_expanded_follows_config(self) -> None:
+        card = build_complete_card(
+            segments=[_seg("reasoning", "r"), _seg("answer", "a")],
+            all_tool_steps=[], panel_expanded=True, footer_enabled=False,
+        )
+        outer = _outer(card)
+        assert outer["expanded"] is True
+        assert outer["elements"][0]["expanded"] is True
+
+    def test_trailing_tool_without_answer_shows_done(self) -> None:
+        card = build_complete_card(
+            segments=[_seg("answer", "我先查一下"), _seg("tool", tool_offset=0, tool_end_offset=1)],
+            all_tool_steps=[_step()], footer_enabled=False,
+        )
+        outer = _outer(card)
+        assert "我先查一下" in str(outer)
+        top = card["body"]["elements"][1:]
+        assert any("Done" in str(e) or "完成" in str(e) for e in top)
+        assert not any("我先查一下" in str(e) for e in top)
+
+    def test_seal_card_without_footer_data(self) -> None:
+        card = build_complete_card(
+            segments=[_seg("tool", tool_offset=0, tool_end_offset=1)],
+            all_tool_steps=[_step()], footer_data=None, footer_enabled=False,
+        )
+        title = _title(_outer(card))
+        assert "🔧 1" in title and "s)" not in title and not title.rstrip().endswith("s")
+
+    def test_hidden_tools_only_no_outer_panel(self) -> None:
+        card = build_complete_card(
+            segments=[_seg("tool", tool_offset=0, tool_end_offset=1)],
+            all_tool_steps=[_step()], show_tool_use=False, footer_enabled=False,
+        )
+        assert not any(e.get("tag") == "collapsible_panel" for e in card["body"]["elements"])
+
+    def test_hidden_tools_not_counted(self) -> None:
+        card = build_complete_card(
+            segments=[_seg("reasoning", "r"), _seg("tool", tool_offset=0, tool_end_offset=1),
+                      _seg("answer", "a")],
+            all_tool_steps=[_step()], show_tool_use=False, footer_enabled=False,
+        )
+        title = _title(_outer(card))
+        assert "💭 1" in title and "🔧" not in title

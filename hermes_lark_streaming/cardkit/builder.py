@@ -395,6 +395,55 @@ def _format_elapsed(ms: float) -> str:
     return f"{seconds:.1f}s" if seconds < 60 else f"{int(seconds // 60)}m {int(seconds % 60)}s"
 
 
+# ---- 本地补丁：过程外层统一面板 ----
+
+def _split_process_and_final(segments: list[Segment]) -> tuple[list[Segment], list[Segment]]:
+    """拆成（过程段, 最终回答段）：最终回答 = 最后一个有内容的思考/工具段之后的回答段."""
+    last = -1
+    for i, seg in enumerate(segments):
+        if (seg.type == SegmentType.REASONING and seg.text) or seg.type == SegmentType.TOOL:
+            last = i
+    return segments[: last + 1], [s for s in segments[last + 1:] if s.type == SegmentType.ANSWER]
+
+
+def _answer_elements(text: str, body_text_size: str) -> list[dict]:
+    content = _downgrade_tables(optimize_markdown_style(text))
+    return [{"tag": "markdown", "content": chunk, "text_size": body_text_size} for chunk in _split_long_text(content)]
+
+
+def _build_process_panel(
+    children: list[dict],
+    *,
+    reasoning_count: int,
+    tool_count: int,
+    failed_count: int,
+    elapsed_ms: float,
+    expanded: bool,
+) -> dict:
+    """外层面板：标题 `💭 N · 🔧 M · ❌ K · 耗时`，缺数据的字段省略."""
+    parts = []
+    if reasoning_count:
+        parts.append(f"💭 {reasoning_count}")
+    if tool_count:
+        parts.append(f"🔧 {tool_count}")
+    if failed_count:
+        parts.append(f"❌ {failed_count}")
+    if elapsed_ms > 0:
+        parts.append(_format_elapsed(elapsed_ms))
+    text = " · ".join(parts)
+    return _collapsible_panel(
+        expanded=expanded,
+        title_el={
+            "tag": "plain_text",
+            "content": text,
+            "i18n_content": _i18n(text, text),
+            "text_color": "grey",
+            "text_size": "notation",
+        },
+        elements=children,
+    )
+
+
 def build_streaming_card_v2(
     *,
     header_enabled: bool = False,
@@ -443,14 +492,22 @@ def build_complete_card(
     show_tool_use: bool = True,
     width_mode: str = "default",
 ) -> dict[str, Any]:
-    """完成态流式卡片 — 按 segments 顺序渲染."""
+    """完成态流式卡片 — 按 segments 顺序渲染.
+
+    本地补丁：最终回答以外的过程（思考、工具、过渡文字）按时间顺序收进一个外层折叠面板，
+    面板内各项仍可单独折叠；没有过程时与上游一致平铺。
+    """
     elements: list[dict] = []
     has_answer = False
+    process, final = _split_process_and_final(segments)
 
-    for seg in segments:
+    children: list[dict] = []
+    reasoning_count = tool_count = failed_count = 0
+    for seg in process:
         if seg.type == SegmentType.REASONING:
             if seg.text:
-                elements.append(_build_reasoning_panel(
+                reasoning_count += 1
+                children.append(_build_reasoning_panel(
                     seg.text, seg.elapsed_ms, expanded=panel_expanded,
                     element_id=None, text_element_id=None,
                 ))
@@ -461,12 +518,28 @@ def build_complete_card(
             end = seg.tool_end_offset if seg.tool_end_offset else len(all_tool_steps)
             steps = all_tool_steps[start:end]
             if steps:
-                elements.append(_build_tool_panel(steps, expanded=panel_expanded, element_id=None))
+                tool_count += len(steps)
+                failed_count += sum(1 for s in steps if s.get("status") == "error")
+                children.append(_build_tool_panel(steps, expanded=panel_expanded, element_id=None))
         elif seg.type == SegmentType.ANSWER and seg.text:
+            children.extend(_answer_elements(seg.text, body_text_size))
+
+    if reasoning_count or tool_count:
+        duration = (footer_data or {}).get("duration", 0)
+        elapsed_ms = duration * 1000 if isinstance(duration, (int, float)) and duration > 0 else 0
+        elements.append(_build_process_panel(
+            children, reasoning_count=reasoning_count, tool_count=tool_count,
+            failed_count=failed_count, elapsed_ms=elapsed_ms, expanded=panel_expanded,
+        ))
+    else:
+        # 只有过渡文字而没有可展示的思考/工具（如工具被隐藏）：保持平铺
+        elements.extend(children)
+        has_answer = bool(children)
+
+    for seg in final:
+        if seg.text:
             has_answer = True
-            content = _downgrade_tables(optimize_markdown_style(seg.text))
-            for chunk in _split_long_text(content):
-                elements.append({"tag": "markdown", "content": chunk, "text_size": body_text_size})
+            elements.extend(_answer_elements(seg.text, body_text_size))
 
     if not has_answer:
         elements.append({"tag": "markdown", "content": _T["done"][0], "text_size": body_text_size})
