@@ -120,3 +120,38 @@ def test_streaming_panels_follow_panel_expanded() -> None:
     tool = Segment(SegmentType.TOOL, "tool_0")
     assert _added_element(reasoning, [], panel_expanded=True)["expanded"] is True
     assert _added_element(tool, [_step()], panel_expanded=True)["expanded"] is True
+
+
+# ---- 方案 B：生成过程中思考、工具收进外层面板 ----
+from hermes_lark_streaming.streaming.segment_helper import (  # noqa: E402
+    PROCESS_PANEL_ELEMENT_ID,
+    build_add_process_panel_action,
+    build_process_panel_title_action,
+)
+
+
+def test_add_segment_into_panel_appends_to_container() -> None:
+    seg = Segment(SegmentType.TOOL, "tool_0")
+    params = build_add_segment_action(seg, [_step()], into_panel=PROCESS_PANEL_ELEMENT_ID)["params"]
+    assert params["type"] == "append" and params["target_element_id"] == PROCESS_PANEL_ELEMENT_ID
+
+
+def test_add_process_panel_wraps_first_child() -> None:
+    child = {"tag": "collapsible_panel", "element_id": "reasoning_0"}
+    action = build_add_process_panel_action(child, title="💭 1 · ⏳", expanded=False, before="answer_0")
+    params = action["params"]
+    assert action["action"] == "add_elements"
+    assert params["type"] == "insert_before" and params["target_element_id"] == "answer_0"
+    panel = params["elements"][0]
+    assert panel["tag"] == "collapsible_panel" and panel["element_id"] == PROCESS_PANEL_ELEMENT_ID
+    assert panel["expanded"] is False and panel["elements"] == [child]
+    assert "💭 1 · ⏳" in panel["header"]["title"]["content"]
+
+
+def test_process_panel_title_action_updates_header_only() -> None:
+    action = build_process_panel_title_action("🔧 2 · ⏳")
+    assert action["action"] == "partial_update_element"
+    params = action["params"]
+    assert params["element_id"] == PROCESS_PANEL_ELEMENT_ID
+    assert set(params["partial_element"]) == {"header"}
+    assert "🔧 2 · ⏳" in params["partial_element"]["header"]["title"]["content"]

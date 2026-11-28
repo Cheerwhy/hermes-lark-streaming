@@ -554,8 +554,11 @@ class TestDoFlush:
 
         assert tool_seg.created is True
         # 重建后 element_count = 当前 tool steps（2 个）的新估算值，无重复计数
+        # 本地补丁（方案 B）：重建时工具进外层过程面板，面板自身元素单独计一次
+        from hermes_lark_streaming.streaming.segment_helper import PROCESS_PANEL_OVERHEAD
+
         expected = estimate_segment_elements(tool_seg, session.tool_use.build_display_steps())
-        assert session.element_count == expected
+        assert session.element_count == expected + PROCESS_PANEL_OVERHEAD
         # 两次 batch_update 调用：第一次失败，第二次成功（非死循环重试 N 次）
         assert client.cardkit_batch_update.await_count == 2
 

@@ -427,16 +427,10 @@ def _answer_elements(text: str, body_text_size: str) -> list[dict]:
     return [{"tag": "markdown", "content": chunk, "text_size": body_text_size} for chunk in _split_long_text(content)]
 
 
-def _build_process_panel(
-    children: list[dict],
-    *,
-    reasoning_count: int,
-    tool_count: int,
-    failed_count: int,
-    elapsed_ms: float,
-    expanded: bool,
-) -> dict:
-    """外层面板：标题 `💭 N · 🔧 M · ❌ K · 耗时`，缺数据的字段省略."""
+def _process_title(
+    reasoning_count: int, tool_count: int, failed_count: int, elapsed_ms: float = 0, *, running: bool = False,
+) -> str:
+    """外层面板标题 `💭 N · 🔧 M · ❌ K · 耗时`（生成中末尾加 ⏳），缺数据的字段省略."""
     parts = []
     if reasoning_count:
         parts.append(f"💭 {reasoning_count}")
@@ -446,18 +440,33 @@ def _build_process_panel(
         parts.append(f"❌ {failed_count}")
     if elapsed_ms > 0:
         parts.append(_format_elapsed(elapsed_ms))
-    text = " · ".join(parts)
-    return _collapsible_panel(
-        expanded=expanded,
-        title_el={
-            "tag": "plain_text",
-            "content": text,
-            "i18n_content": _i18n(text, text),
-            "text_color": "grey",
-            "text_size": "notation",
-        },
-        elements=children,
-    )
+    if running:
+        parts.append("⏳")
+    return " · ".join(parts)
+
+
+def _process_title_el(text: str) -> dict:
+    return {
+        "tag": "plain_text",
+        "content": text,
+        "i18n_content": _i18n(text, text),
+        "text_color": "grey",
+        "text_size": "notation",
+    }
+
+
+def _build_process_panel(
+    children: list[dict],
+    *,
+    reasoning_count: int,
+    tool_count: int,
+    failed_count: int,
+    elapsed_ms: float,
+    expanded: bool,
+) -> dict:
+    """完成态外层面板."""
+    title = _process_title(reasoning_count, tool_count, failed_count, elapsed_ms)
+    return _collapsible_panel(expanded=expanded, title_el=_process_title_el(title), elements=children)
 
 
 def build_streaming_card_v2(

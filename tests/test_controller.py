@@ -579,3 +579,146 @@ async def test_streaming_panels_sent_collapsed(tmp_path):
     panels = [e for e in added if e.get("tag") == "collapsible_panel"]
     assert len(panels) == 2 and all(p["expanded"] is False for p in panels)
     await controller.close()
+
+
+# ---- 方案 B：生成过程中思考、工具收进外层面板 ----
+from hermes_lark_streaming.streaming.segment_helper import PROCESS_PANEL_ELEMENT_ID, PROCESS_PANEL_OVERHEAD  # noqa: E402
+
+
+def _stream_controller(tmp_path):
+    cfg = Config(tmp_path, extra={"card": {"show_reasoning": True}})
+    client = create_autospec(FeishuClient, instance=True)
+    client.cardkit_create.return_value = "card"
+    client.reply_card_by_id.return_value = "message"
+    return StreamCardController(cfg, client), client
+
+
+async def _flush(controller):
+    session = controller.turns["t"].session
+    await session.flush.flush_now(lambda: controller._do_flush(session))
+    return session
+
+
+def _batch_actions(client):
+    return [a for call in client.cardkit_batch_update.call_args_list for a in call.args[1]]
+
+
+@pytest.mark.asyncio
+async def test_stream_process_segments_go_into_outer_panel(tmp_path):
+    controller, client = _stream_controller(tmp_path)
+    await controller.frame("t", "chat", "", reply_to="in", source_id="in")
+    await controller.observe("in", "reasoning", {"kind": "reasoning", "delta": "think", "iteration": 1})
+    await controller.observe("in", "tool_start", {"tool_name": "terminal", "tool_call_id": "1"})
+    await _flush(controller)
+    adds = [a for a in _batch_actions(client) if a["action"] == "add_elements"]
+    first = adds[0]["params"]
+    panel = first["elements"][0]
+    assert panel["element_id"] == PROCESS_PANEL_ELEMENT_ID and panel["expanded"] is False
+    assert panel["elements"][0]["element_id"].startswith("reasoning")
+    assert adds[1]["params"]["type"] == "append"
+    assert adds[1]["params"]["target_element_id"] == PROCESS_PANEL_ELEMENT_ID
+    assert len(adds) == 2  # 思考、工具都没有作为顶层元素插入
+    await controller.close()
+
+
+@pytest.mark.asyncio
+async def test_stream_panel_inserted_before_existing_answer(tmp_path):
+    controller, client = _stream_controller(tmp_path)
+    await controller.frame("t", "chat", "", reply_to="in", source_id="in")
+    await controller.frame("t", "chat", "我先查一下", reply_to="in", source_id="in")
+    session = await _flush(controller)
+    answer_id = next(s.el_id for s in session.segment_state.segments if s.type.value == "answer")
+    await controller.observe("in", "tool_start", {"tool_name": "terminal", "tool_call_id": "1"})
+    await _flush(controller)
+    panel_add = next(a for a in _batch_actions(client) if a["action"] == "add_elements"
+                     and a["params"]["elements"][0].get("element_id") == PROCESS_PANEL_ELEMENT_ID)
+    assert panel_add["params"]["type"] == "insert_before"
+    assert panel_add["params"]["target_element_id"] == answer_id
+    await controller.close()
+
+
+@pytest.mark.asyncio
+async def test_stream_answer_only_has_no_outer_panel(tmp_path):
+    controller, client = _stream_controller(tmp_path)
+    await controller.frame("t", "chat", "", reply_to="in", source_id="in")
+    await controller.frame("t", "chat", "直接回答", reply_to="in", source_id="in")
+    await _flush(controller)
+    assert PROCESS_PANEL_ELEMENT_ID not in str(_batch_actions(client))
+    await controller.close()
+
+
+@pytest.mark.asyncio
+async def test_stream_panel_title_updates_when_tools_added(tmp_path):
+    controller, client = _stream_controller(tmp_path)
+    await controller.frame("t", "chat", "", reply_to="in", source_id="in")
+    await controller.observe("in", "tool_start", {"tool_name": "terminal", "tool_call_id": "1"})
+    await _flush(controller)
+    await controller.observe("in", "reasoning", {"kind": "reasoning", "delta": "think", "iteration": 2})
+    await controller.observe("in", "tool_start", {"tool_name": "terminal", "tool_call_id": "2"})
+    await _flush(controller)
+    title_updates = [a for a in _batch_actions(client) if a["action"] == "partial_update_element"
+                     and a["params"]["element_id"] == PROCESS_PANEL_ELEMENT_ID]
+    assert title_updates
+    last = title_updates[-1]["params"]["partial_element"]["header"]["title"]["content"]
+    assert "🔧 2" in last and "💭 1" in last
+    await controller.close()
+
+
+@pytest.mark.asyncio
+async def test_stream_element_count_includes_panel_overhead_once(tmp_path):
+    controller, _client = _stream_controller(tmp_path)
+    await controller.frame("t", "chat", "", reply_to="in", source_id="in")
+    for i in range(3):
+        await controller.observe("in", "reasoning", {"kind": "reasoning", "delta": "r", "iteration": i + 1})
+        await controller.observe("in", "tool_start", {"tool_name": "terminal", "tool_call_id": str(i)})
+        await controller.observe("in", "tool_end", {"tool_name": "terminal", "tool_call_id": str(i), "result": "ok"})
+        session = await _flush(controller)
+    created = sum(s.element_estimate for s in session.segment_state.segments if s.created)
+    assert session.element_count == 1 + created + PROCESS_PANEL_OVERHEAD
+    await controller.close()
+
+
+@pytest.mark.asyncio
+async def test_stream_split_card_builds_its_own_outer_panel(tmp_path):
+    controller, client = _stream_controller(tmp_path)
+    await controller.frame("t", "chat", "", reply_to="in", source_id="in")
+    await controller.observe("in", "tool_start", {"tool_name": "terminal", "tool_call_id": "1"})
+    session = await _flush(controller)
+    assert session.process_panel_created is True
+    client.cardkit_create.return_value = "card2"
+    client.reply_card_by_id.return_value = "message2"
+    assert await controller._do_split_card(session, len(session.segment_state.segments), [], set(), {}, [])
+    assert session.card_id == "card2" and session.process_panel_created is False
+    client.cardkit_batch_update.reset_mock()
+    await controller.observe("in", "reasoning", {"kind": "reasoning", "delta": "next", "iteration": 2})
+    await controller.observe("in", "tool_start", {"tool_name": "terminal", "tool_call_id": "2"})
+    await _flush(controller)
+    adds = [a for a in _batch_actions(client) if a["action"] == "add_elements"]
+    assert adds[0]["params"]["elements"][0]["element_id"] == PROCESS_PANEL_ELEMENT_ID
+    assert session.process_panel_created is True
+    await controller.close()
+
+
+@pytest.mark.asyncio
+async def test_stream_missing_outer_panel_is_rebuilt(tmp_path):
+    controller, client = _stream_controller(tmp_path)
+    await controller.frame("t", "chat", "", reply_to="in", source_id="in")
+    await controller.observe("in", "tool_start", {"tool_name": "terminal", "tool_call_id": "1"})
+    session = await _flush(controller)
+    client.cardkit_batch_update.side_effect = [
+        FeishuAPIError(
+            f"cardkit_batch_update: code=300313, msg=ErrMsg: not find elementID : {PROCESS_PANEL_ELEMENT_ID};",
+            300313,
+        ),
+        None,
+    ]
+    await controller.observe("in", "tool_start", {"tool_name": "terminal", "tool_call_id": "2"})
+    await _flush(controller)
+    assert session.process_panel_created is False
+    assert all(not s.created for s in session.segment_state.segments if s.type.value == "tool")
+    assert session.element_count == 1
+    await _flush(controller)
+    assert session.process_panel_created is True
+    created = sum(s.element_estimate for s in session.segment_state.segments if s.created)
+    assert session.element_count == 1 + created + PROCESS_PANEL_OVERHEAD
+    await controller.close()
