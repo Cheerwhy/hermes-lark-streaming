@@ -215,7 +215,13 @@ async def test_commentary_already_streamed_is_not_appended_again(controller):
 
 
 @pytest.mark.asyncio
-async def test_successful_tool_result_is_hidden_but_error_is_short(controller):
+async def test_successful_tool_result_is_hidden_but_error_is_short(tmp_path):
+    # 本地补丁：tool_result_chars=0 时保持上游行为（成功结果不入卡）
+    cfg = Config(tmp_path, extra={"card": {"tool_result_chars": 0}})
+    client = create_autospec(FeishuClient, instance=True)
+    client.cardkit_create.return_value = "card"
+    client.reply_card_by_id.return_value = "message"
+    controller = StreamCardController(cfg, client)
     await controller.frame("t", "chat", "", reply_to="in", source_id="in")
     await controller.observe("in", "tool_start", {"tool_name": "terminal", "tool_call_id": "ok"})
     await controller.observe(
@@ -328,3 +334,62 @@ async def test_sequence_recovery_is_bounded_and_only_handles_conflicts(controlle
     assert error.value.code == code
     assert operation.await_count == attempts
     assert len({c.kwargs["request_id"] for c in operation.await_args_list}) == 1
+
+
+# ---- 本地补丁：工具结果截断预览入卡 ----
+
+async def _run_tool(controller, result, call_id="c1", name="terminal"):
+    await controller.frame("t", "chat", "", reply_to="in", source_id="in")
+    await controller.observe("in", "tool_start", {"tool_name": name, "tool_call_id": call_id})
+    await controller.observe("in", "tool_end", {"tool_name": name, "tool_call_id": call_id, "result": result})
+    return controller.turns["t"].session.tool_use.build_display_steps()
+
+
+@pytest.mark.asyncio
+async def test_tool_result_preview_shown_by_default(controller):
+    steps = await _run_tool(controller, "file_a.py\nfile_b.py")
+    assert steps[0]["status"] == "success"
+    assert steps[0]["result_block"] is not None
+    assert "file_a.py\nfile_b.py" in steps[0]["result_block"]["content"]
+    await controller.close()
+
+
+@pytest.mark.asyncio
+async def test_tool_result_preview_is_truncated_with_total_length(controller):
+    steps = await _run_tool(controller, "x" * 2000)
+    content = steps[0]["result_block"]["content"]
+    assert content.startswith("x" * 500)
+    assert "x" * 501 not in content
+    assert "2000" in content
+    await controller.close()
+
+
+@pytest.mark.asyncio
+async def test_tool_result_json_is_pretty_printed(controller):
+    steps = await _run_tool(controller, '{"rows": [1, 2], "ok": true}')
+    content = steps[0]["result_block"]["content"]
+    assert '"rows": [\n' in content
+    await controller.close()
+
+
+@pytest.mark.asyncio
+async def test_tool_result_dict_payload_is_supported(controller):
+    steps = await _run_tool(controller, {"exit_code": 0, "output": "done"})
+    assert '"exit_code": 0' in steps[0]["result_block"]["content"]
+    await controller.close()
+
+
+@pytest.mark.asyncio
+async def test_tool_result_secrets_are_redacted(controller):
+    steps = await _run_tool(controller, '{"api_key": "sk-abcdef1234567890abcdef", "token=ghp_abcdefghijklmnopqrstuvwxyz0123456789": 1}')
+    content = steps[0]["result_block"]["content"]
+    assert "sk-abcdef1234567890abcdef" not in content
+    assert "ghp_abcdefghijklmnopqrstuvwxyz0123456789" not in content
+    await controller.close()
+
+
+@pytest.mark.asyncio
+async def test_empty_tool_result_shows_no_block(controller):
+    steps = await _run_tool(controller, "   ")
+    assert steps[0]["result_block"] is None
+    await controller.close()

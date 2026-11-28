@@ -23,6 +23,33 @@ from .streaming.tooluse import ToolStatus, ToolStep, redact_inline_secrets
 _logger = logging.getLogger(__name__)
 
 
+def _result_preview(result: Any, limit: int) -> str:
+    """本地补丁：工具成功结果的卡片预览——JSON 美化、Hermes 核心脱敏、按字数截断并注明总长."""
+    if limit <= 0 or result is None:
+        return ""
+    if isinstance(result, (dict, list)):
+        text = json.dumps(result, ensure_ascii=False, indent=2)
+    else:
+        text = str(result).replace("\r\n", "\n").strip()
+        if text[:1] in "{[":
+            try:
+                text = json.dumps(json.loads(text), ensure_ascii=False, indent=2)
+            except ValueError:
+                pass
+    if not text.strip():
+        return ""
+    try:
+        from agent.redact import redact_sensitive_text
+
+        text = redact_sensitive_text(text, force=True)
+    except Exception:  # 宿主脱敏不可用时退回插件自带规则
+        _logger.debug("core redaction unavailable", exc_info=True)
+    text = redact_inline_secrets(text)
+    if len(text) > limit:
+        text = f"{text[:limit]}\n… (共 {len(text)} 字，已截断)"
+    return text
+
+
 @dataclass
 class Turn:
     session: CardSession
@@ -264,8 +291,9 @@ class StreamCardController(StreamingController):
                 error_text = " ".join(error_text.split())
                 if len(error_text) > 200:
                     error_text = error_text[:200] + "…"
-            # Hook 的完整 result 属于模型上下文，不在卡片重复展示
-            tracker.record_end(name, target=step, error=error_text)
+            # 本地补丁：成功结果脱敏后截断预览入卡（tool_result_chars=0 时保持上游的不展示）
+            output = "" if error else _result_preview(payload.get("result"), self._cfg.tool_result_chars)
+            tracker.record_end(name, target=step, error=error_text, output=output)
             step.elapsed_ms = float(payload.get("duration_ms") or (time.time() - step.started_at) * 1000)
             if step.name == "clarify" and turn.clarify_prompt is not None:
                 result = payload.get("result")

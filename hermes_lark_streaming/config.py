@@ -11,6 +11,10 @@ import yaml
 DEFAULT_DOMAIN = "https://open.feishu.cn"  # SDK 根域名，Larksuite 用 https://open.larksuite.com
 LARK_DOMAIN = "https://open.larksuite.com"
 
+# 本地补丁：工具结果预览字数（默认 / 上限）
+TOOL_RESULT_CHARS_DEFAULT = 500
+TOOL_RESULT_CHARS_MAX = 4000
+
 
 def hermes_home() -> Path:
     """Hermes 主目录，优先级 HERMES_HOME 环境变量 → ~/.hermes."""
@@ -24,6 +28,15 @@ def hermes_home() -> Path:
 def _config_path(home: Path | None = None) -> Path:
     """Hermes 主配置路径，支持绑定到指定 profile home."""
     return (home or hermes_home()) / "config.yaml"
+
+
+def _dig(data: Any, *keys: str) -> Any:
+    """按键路径取嵌套 dict 的值，中途不是 dict 时返回 None."""
+    for key in keys:
+        if not isinstance(data, dict):
+            return None
+        data = data.get(key)
+    return data
 
 
 class Config:
@@ -46,12 +59,33 @@ class Config:
         return bool(sec.get("panel_expanded", False))
 
     @property
-    def show_reasoning(self) -> bool:
-        """是否展示推理过程（display.platforms.feishu.show_reasoning → display.show_reasoning）.
+    def tool_result_chars(self) -> int:
+        """工具面板中每个工具结果预览的最大字数（本地补丁）.
 
+        0 = 不展示成功结果（上游行为）；非法值回退默认；上限防止卡片超出约 30KB 限制。
+        """
+        value = self._card_options().get("tool_result_chars", TOOL_RESULT_CHARS_DEFAULT)
+        if isinstance(value, bool) or not isinstance(value, int):
+            return TOOL_RESULT_CHARS_DEFAULT
+        return max(0, min(value, TOOL_RESULT_CHARS_MAX))
+
+    @property
+    def show_reasoning(self) -> bool:
+        """是否展示推理过程.
+
+        优先级：platforms.feishu.extra.card.show_reasoning（本地补丁，卡片级）
+        → display.platforms.feishu.show_reasoning → display.show_reasoning。
+        Hermes 0.23 起 display.*.show_reasoning 为真时核心会关闭流式、把思考拼进正文，
+        卡片级开关只控制卡片内思考面板，不触发该行为。
         每次都从磁盘重读，因为 /reasoning 命令会在运行时修改配置文件.
         """
-        display = self._reload().get("display")
+        raw = self._reload()
+        card = _dig(raw, "platforms", "feishu", "extra", "card")
+        if not isinstance(card, dict) or "show_reasoning" not in card:
+            card = self._card_options()
+        if "show_reasoning" in card:
+            return bool(card["show_reasoning"])
+        display = raw.get("display")
         if not isinstance(display, dict):
             return False
         platforms = display.get("platforms")
