@@ -20,7 +20,7 @@ from .tooluse import ToolDisplayStep
 ELEMENT_THRESHOLD = 180  # 飞书硬上限 200，预留 20 给 footer + 波动
 FOOTER_RESERVE = 2  # footer 元素预留（hr + markdown）
 
-# 本地补丁（方案 B）：生成过程中思考、工具都收进这个外层面板
+# 生成过程中思考、工具都收进这个外层面板
 PROCESS_PANEL_ELEMENT_ID = "process_panel"
 PROCESS_PANEL_OVERHEAD = 3  # collapsible_panel + 标题 plain_text + standard_icon
 
@@ -54,7 +54,7 @@ def estimate_tool_elements(start: int, end: int, all_steps: list[ToolDisplayStep
             count += 2  # detail: div + plain_text
         if (step.get("input_block") or step.get("result_block") or step.get("error_block")
                 or step.get("blocks_omitted")):
-            count += 2  # output: div + lark_md（本地补丁：Input 与 Result/Error 共用该 div）
+            count += 2  # output: div + lark_md（Input 与 Result/Error 共用该 div）
     return count
 
 
@@ -83,7 +83,7 @@ def build_add_segment_action(
 ) -> dict[str, Any]:
     """构造新增 segment 元素的 batch action.
 
-    本地补丁：思考、工具面板按 panel_expanded 决定初始展开（默认折叠，手动点开才展示）。
+    思考、工具面板按 panel_expanded 决定初始展开（默认折叠，手动点开才展示）。
     后续 partial_update 只更新 header/elements，不会把用户手动点开的面板收回。
     into_panel：追加进该容器（外层过程面板）末尾，否则插到加载占位前。
     """

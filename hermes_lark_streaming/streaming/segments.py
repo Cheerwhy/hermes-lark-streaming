@@ -61,7 +61,7 @@ class SegmentState:
     def __init__(self) -> None:
         self._counter = 0
         self.segments: list[Segment] = []
-        self._reasoning_by_iteration: dict[int, Segment] = {}  # 本地补丁：API 调用序号 → 思考段
+        self._reasoning_by_iteration: dict[int, Segment] = {}  # API 调用序号 → 思考段
 
     def _new_reasoning(self, text: str) -> Segment:
         c = self._counter
@@ -103,7 +103,7 @@ class SegmentState:
     def on_reasoning_delta(self, text: str, iteration: int | None = None) -> None:
         """处理 reasoning 增量，同类型追加否则新建 segment.
 
-        本地补丁：思考走插件 hook 的后台队列，可能晚于同一次模型调用的正文帧到达。
+        思考走插件 hook 的后台队列，可能晚于同一次模型调用的正文帧到达。
         带 iteration（第几次 API 调用）时，同一次调用的思考始终接回该调用的思考段，
         不因中间插入了正文而另起一段。
         """
@@ -143,7 +143,7 @@ class SegmentState:
         self._new_tool(tool_step_count - 1)
 
     def mark_tool_segments_dirty(self) -> None:
-        """本地补丁：工具预算按工具数平分，份额变化时所有工具面板都要按新份额重画."""
+        """工具预算按工具数平分，份额变化时所有工具面板都要按新份额重画."""
         for seg in self.segments:
             if seg.type == SegmentType.TOOL:
                 seg.dirty = True

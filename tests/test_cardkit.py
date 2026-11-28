@@ -396,7 +396,7 @@ def _seg(seg_type: str, text: str = "", **kwargs: int | float) -> Segment:
 
 
 def _outer(card: dict) -> dict:
-    """本地补丁：完成态卡片顶层第一个元素是过程外层面板."""
+    """完成态卡片顶层第一个元素是过程外层面板."""
     first = card["body"]["elements"][0]
     assert first.get("tag") == "collapsible_panel", first
     return first
@@ -462,7 +462,7 @@ class TestBuildSegmentCompleteCard:
             ],
             all_tool_steps=[_STEP_SUCCESS, _STEP_RUNNING],
         )
-        # 本地补丁：r1/a1/工具/r2 进外层面板（保持时间顺序），只有最终回答 a2 在顶层
+        # r1/a1/工具/r2 进外层面板（保持时间顺序），只有最终回答 a2 在顶层
         inner = [str(e) for e in _outer(card)["elements"]]
         r1 = next(i for i, c in enumerate(inner) if "r1" in c)
         a1 = next(i for i, c in enumerate(inner) if "a1" in c)
@@ -667,7 +667,7 @@ class TestCompleteCardFooter:
 
 
 class TestToolStepInputBlock:
-    """本地补丁：工具步骤 Input 块."""
+    """工具步骤 Input 块."""
 
     @staticmethod
     def _step(**blocks):
@@ -699,7 +699,7 @@ class TestToolStepInputBlock:
 
 
 class TestProcessOuterPanel:
-    """本地补丁：完成态把最终回答以外的过程收进外层统一折叠面板."""
+    """完成态把最终回答以外的过程收进外层统一折叠面板."""
 
     def test_process_wrapped_in_outer_panel(self) -> None:
         card = build_complete_card(
@@ -760,7 +760,7 @@ class TestProcessOuterPanel:
         assert outer["elements"][0]["expanded"] is True
 
     def test_trailing_tool_without_answer_has_no_done(self) -> None:
-        # 终审修复：有外层面板但没有最终回答（拆卡封存、审批中）时不写误导性的 "Done."
+        # 有外层面板但没有最终回答（拆卡封存、审批中）时不写误导性的 "Done."
         card = build_complete_card(
             segments=[_seg("answer", "我先查一下"), _seg("tool", tool_offset=0, tool_end_offset=1)],
             all_tool_steps=[_step()], footer_enabled=False,
@@ -797,7 +797,7 @@ class TestProcessOuterPanel:
 
 
 class TestFinalReviewFixes:
-    """终审修复：隐藏工具不作分界、卡片字节预算."""
+    """隐藏工具不作分界、卡片字节预算."""
 
     def test_hidden_trailing_tool_does_not_hide_answer(self) -> None:
         card = build_complete_card(
@@ -838,7 +838,7 @@ class TestFinalReviewFixes:
 
 
 class TestDetailNotDuplicatedWithInput:
-    """用户反馈：有 Input 块时不再重复显示一行 detail 摘要."""
+    """有 Input 块时不再重复显示一行 detail 摘要."""
 
     def test_detail_hidden_when_input_block_present(self) -> None:
         from hermes_lark_streaming.cardkit.builder import _build_tool_step_elements
@@ -855,7 +855,7 @@ class TestDetailNotDuplicatedWithInput:
 
 
 class TestFinalAnswerBoundaryIsLastTool:
-    """线上复现：思考整段晚于正文到达（段序 [正文, 思考]），完成态不能把整段正文折叠进面板."""
+    """复现：思考整段晚于正文到达（段序 [正文, 思考]），完成态不能把整段正文折叠进面板."""
 
     def test_reasoning_arriving_after_answer_keeps_answer_on_top(self) -> None:
         card = build_complete_card(

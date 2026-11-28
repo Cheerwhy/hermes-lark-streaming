@@ -209,7 +209,7 @@ class TestMultiRound:
 
 
 def test_mark_tool_segments_dirty_only_touches_tool_segments():
-    """本地补丁：预算按工具数平分，新工具到来时所有工具面板按新份额重画."""
+    """预算按工具数平分，新工具到来时所有工具面板按新份额重画."""
     from hermes_lark_streaming.streaming.segments import SegmentState, SegmentType
 
     state = SegmentState()
@@ -223,7 +223,7 @@ def test_mark_tool_segments_dirty_only_touches_tool_segments():
     assert sum(seg.type == SegmentType.TOOL for seg in state.segments) == 2
 
 
-# ---- 用户反馈：同一次模型调用里晚到的思考尾巴被拆成新段，把正文夹进折叠面板 ----
+# ---- 同一次模型调用里晚到的思考尾巴被拆成新段，把正文夹进折叠面板 ----
 
 def test_late_reasoning_tail_same_iteration_rejoins_first_segment():
     from hermes_lark_streaming.streaming.segments import SegmentState, SegmentType

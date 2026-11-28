@@ -53,7 +53,7 @@ if TYPE_CHECKING:
 
 _logger = logging.getLogger("hermes_lark_streaming")
 
-# 本地补丁：生成中外层面板标题的耗时多久跳一次（无新事件时由心跳触发刷新）
+# 生成中外层面板标题的耗时多久跳一次（无新事件时由心跳触发刷新）
 PROCESS_TITLE_TICK_S = 3.0
 
 
@@ -489,7 +489,7 @@ class StreamingController:
     def _process_add_action(
         self, session: CardSession, seg: Segment, all_steps: list[ToolDisplayStep],
     ) -> dict[str, Any]:
-        """本地补丁（方案 B）：思考/工具段追加进外层面板；面板还没有时连同首个子项一起创建."""
+        """思考/工具段追加进外层面板；面板还没有时连同首个子项一起创建."""
         if session.process_panel_created or session.process_panel_pending:
             return build_add_segment_action(
                 seg, all_steps, text_size=self._cfg.body_text_size,

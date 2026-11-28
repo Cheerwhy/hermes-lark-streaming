@@ -11,7 +11,7 @@ import yaml
 DEFAULT_DOMAIN = "https://open.feishu.cn"  # SDK 根域名，Larksuite 用 https://open.larksuite.com
 LARK_DOMAIN = "https://open.larksuite.com"
 
-# 本地补丁：工具结果预览字数（默认 / 上限）
+# 工具结果预览字数（默认 / 上限）
 TOOL_RESULT_CHARS_DEFAULT = 500
 TOOL_RESULT_CHARS_MAX = 4000
 
@@ -60,7 +60,7 @@ class Config:
 
     @property
     def tool_result_chars(self) -> int:
-        """工具面板中每个工具结果预览的最大字数（本地补丁）.
+        """工具面板中每个工具结果预览的最大字数.
 
         0 = 不展示成功结果（上游行为）；非法值回退默认；上限防止卡片超出约 30KB 限制。
         """
@@ -73,7 +73,7 @@ class Config:
     def show_reasoning(self) -> bool:
         """是否展示推理过程.
 
-        优先级：platforms.feishu.extra.card.show_reasoning（本地补丁，卡片级）
+        优先级：platforms.feishu.extra.card.show_reasoning（卡片级）
         → display.platforms.feishu.show_reasoning → display.show_reasoning。
         Hermes 0.23 起 display.*.show_reasoning 为真时核心会关闭流式、把思考拼进正文，
         卡片级开关只控制卡片内思考面板，不触发该行为。

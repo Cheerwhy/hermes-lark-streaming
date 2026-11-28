@@ -25,7 +25,7 @@ from .streaming.tooluse import ToolStatus, ToolStep, redact_inline_secrets
 _logger = logging.getLogger(__name__)
 
 
-# 本地补丁：插件与宿主规则都覆盖不到的凭证写法
+# 插件与宿主规则都覆盖不到的凭证写法
 _QUERY_SECRET_RE = re.compile(
     r"([?&](?:access_token|token|api_?key|key|secret|sig|signature|password|passwd|ak|sk|auth)=)[^&#\s\"']+",
     re.IGNORECASE,
@@ -55,7 +55,7 @@ def _redact_for_card(text: str) -> str:
 
 
 def _payload_preview(result: Any, limit: int) -> str:
-    """本地补丁：工具输入参数 / 成功结果的卡片预览——JSON 美化、统一脱敏、按字数截断并注明总长."""
+    """工具输入参数 / 成功结果的卡片预览——JSON 美化、统一脱敏、按字数截断并注明总长."""
     if limit <= 0 or result is None:
         return ""
     if isinstance(result, (dict, list)):
@@ -305,7 +305,7 @@ class StreamCardController(StreamingController):
             args = payload.get("args") or {}
             detail = next((str(args[k]) for k in ("command", "path", "query", "url") if args.get(k)), "")
             detail = " ".join(redact_inline_secrets(detail).split())
-            # 本地补丁：完整参数脱敏截断后作为 Input 块（tool_result_chars=0 时不展示）
+            # 完整参数脱敏截断后作为 Input 块（tool_result_chars=0 时不展示）
             input_text = _payload_preview(args, self._cfg.tool_result_chars) if args else ""
             step = tracker.record_start(
                 name, detail[:200] + ("…" if len(detail) > 200 else ""), input_text=input_text,
@@ -329,7 +329,7 @@ class StreamCardController(StreamingController):
                 error_text = " ".join(error_text.split())
                 if len(error_text) > 200:
                     error_text = error_text[:200] + "…"
-            # 本地补丁：成功结果脱敏后截断预览入卡（tool_result_chars=0 时保持上游的不展示）
+            # 成功结果脱敏后截断预览入卡（tool_result_chars=0 时保持上游的不展示）
             output = "" if error else _payload_preview(payload.get("result"), self._cfg.tool_result_chars)
             tracker.record_end(name, target=step, error=error_text, output=output)
             step.elapsed_ms = float(payload.get("duration_ms") or (time.time() - step.started_at) * 1000)
@@ -350,7 +350,7 @@ class StreamCardController(StreamingController):
                 turn.clarify_prompt.dirty = True
         if not turn.closing:
             segments = turn.session.segment_state
-            # 本地补丁：任一工具开始/结束都会改变公平份额，所有工具面板一起重画，保证流式阶段总量也不超预算
+            # 任一工具开始/结束都会改变公平份额，所有工具面板一起重画，保证流式阶段总量也不超预算
             segments.mark_tool_segments_dirty()
             if new_step:
                 segments.on_tool_event(len(turn.tools))

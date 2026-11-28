@@ -337,7 +337,7 @@ class TestToolUseTracker:
         assert steps[0]["elapsed_ms"] == pytest.approx(2500.0)
 
 
-# ---- 终审修复：工具块字节预算 ----
+# ---- 工具块字节预算 ----
 from hermes_lark_streaming.streaming.tooluse import TOOL_BLOCK_BYTES_BUDGET  # noqa: E402
 
 
@@ -355,7 +355,7 @@ def _run(costs):
 
 
 def test_budget_shared_evenly_across_steps():
-    """用户要求：按工具数平均分配，每个工具都显示一部分，总量不超预算."""
+    """按工具数平均分配，每个工具都显示一部分，总量不超预算."""
     steps = _run([("参" * 500, "果" * 2000)] * 30)
     assert sum(_block_bytes(s) for s in steps) <= TOOL_BLOCK_BYTES_BUDGET
     assert all(s["result_block"] is not None and s["input_block"] is not None for s in steps)

@@ -216,7 +216,7 @@ async def test_commentary_already_streamed_is_not_appended_again(controller):
 
 @pytest.mark.asyncio
 async def test_successful_tool_result_is_hidden_but_error_is_short(tmp_path):
-    # 本地补丁：tool_result_chars=0 时保持上游行为（成功结果不入卡）
+    # tool_result_chars=0 时保持上游行为（成功结果不入卡）
     cfg = Config(tmp_path, extra={"card": {"tool_result_chars": 0}})
     client = create_autospec(FeishuClient, instance=True)
     client.cardkit_create.return_value = "card"
@@ -336,7 +336,7 @@ async def test_sequence_recovery_is_bounded_and_only_handles_conflicts(controlle
     assert len({c.kwargs["request_id"] for c in operation.await_args_list}) == 1
 
 
-# ---- 本地补丁：工具结果截断预览入卡 ----
+# ---- 工具结果截断预览入卡 ----
 
 async def _run_tool(controller, result, call_id="c1", name="terminal"):
     await controller.frame("t", "chat", "", reply_to="in", source_id="in")
@@ -397,7 +397,7 @@ async def test_empty_tool_result_shows_no_block(controller):
     await controller.close()
 
 
-# ---- 本地补丁：工具 Input 块 ----
+# ---- 工具 Input 块 ----
 
 async def _start_tool(controller, args, call_id="a"):
     await controller.frame("t", "chat", "", reply_to="in", source_id="in")
@@ -453,7 +453,7 @@ async def test_tool_input_hidden_when_chars_zero(tmp_path):
     await controller.close()
 
 
-# ---- 终审修复：脱敏加强 / 大结果性能 ----
+# ---- 脱敏加强 / 大结果性能 ----
 import time as _time  # noqa: E402
 
 from hermes_lark_streaming.controller import _payload_preview  # noqa: E402
@@ -542,7 +542,7 @@ async def test_tool_result_marks_all_tool_panels_dirty(tmp_path):
 
 @pytest.mark.asyncio
 async def test_late_reasoning_tail_does_not_fold_answer(tmp_path):
-    """用户反馈复现：思考尾巴晚于正文第一帧到达，完成态正文不能被收进折叠面板."""
+    """复现：思考尾巴晚于正文第一帧到达，完成态正文不能被收进折叠面板."""
     cfg = Config(tmp_path, extra={"card": {"show_reasoning": True}})
     client = create_autospec(FeishuClient, instance=True)
     client.cardkit_create.return_value = "card"
@@ -563,7 +563,7 @@ async def test_late_reasoning_tail_does_not_fold_answer(tmp_path):
 
 @pytest.mark.asyncio
 async def test_streaming_panels_sent_collapsed(tmp_path):
-    """用户要求：生成过程中新增的思考、工具面板默认折叠."""
+    """生成过程中新增的思考、工具面板默认折叠."""
     cfg = Config(tmp_path, extra={"card": {"show_reasoning": True}})
     client = create_autospec(FeishuClient, instance=True)
     client.cardkit_create.return_value = "card"
@@ -581,7 +581,7 @@ async def test_streaming_panels_sent_collapsed(tmp_path):
     await controller.close()
 
 
-# ---- 方案 B：生成过程中思考、工具收进外层面板 ----
+# ---- 生成过程中思考、工具收进外层面板 ----
 from hermes_lark_streaming.streaming.segment_helper import PROCESS_PANEL_ELEMENT_ID, PROCESS_PANEL_OVERHEAD  # noqa: E402
 
 
@@ -724,7 +724,7 @@ async def test_stream_missing_outer_panel_is_rebuilt(tmp_path):
     await controller.close()
 
 
-# ---- 用户反馈：生成中外层面板标题要有跳动的耗时 ----
+# ---- 生成中外层面板标题要有跳动的耗时 ----
 def _last_panel_title(client):
     updates = [a for a in _batch_actions(client)
                if a["action"] == "partial_update_element" and a["params"]["element_id"] == PROCESS_PANEL_ELEMENT_ID]

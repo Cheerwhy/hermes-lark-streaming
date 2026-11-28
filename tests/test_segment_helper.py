@@ -82,7 +82,7 @@ def test_find_tool_split_offset_returns_none_for_single_step() -> None:
 
 
 def test_estimate_tool_elements_counts_input_block() -> None:
-    """本地补丁：只有 Input 块的步骤也要计入输出 div 的 2 个元素."""
+    """只有 Input 块的步骤也要计入输出 div 的 2 个元素."""
     assert estimate_tool_elements(0, 1, [_step(inp=True)]) == estimate_tool_elements(0, 1, [_step()]) + 2
     # Input 与 Result 共用同一个 div，不重复计数
     with_input = estimate_tool_elements(0, 1, [_step(inp=True, result=True)])
@@ -95,7 +95,7 @@ def test_estimate_skips_detail_when_input_block_present() -> None:
     assert with_detail == estimate_tool_elements(0, 1, [_step(inp=True)])
 
 
-# ---- 用户要求：发送后思考、工具面板默认折叠，手动点开才展示 ----
+# ---- 发送后思考、工具面板默认折叠，手动点开才展示 ----
 from hermes_lark_streaming.streaming.segment_helper import build_add_segment_action  # noqa: E402
 
 
@@ -122,7 +122,7 @@ def test_streaming_panels_follow_panel_expanded() -> None:
     assert _added_element(tool, [_step()], panel_expanded=True)["expanded"] is True
 
 
-# ---- 方案 B：生成过程中思考、工具收进外层面板 ----
+# ---- 生成过程中思考、工具收进外层面板 ----
 from hermes_lark_streaming.streaming.segment_helper import (  # noqa: E402
     PROCESS_PANEL_ELEMENT_ID,
     build_add_process_panel_action,

@@ -162,7 +162,7 @@ class TestShowReasoning:
         cfg = self._make_reasoning_config({})
         assert cfg.show_reasoning is False
 
-    # 本地补丁：Hermes 0.23 起 display.*.show_reasoning 会让核心关闭流式并把思考拼进正文，
+    # Hermes 0.23 起 display.*.show_reasoning 会让核心关闭流式并把思考拼进正文，
     # 卡片级开关 platforms.feishu.extra.card.show_reasoning 只控制卡片内思考面板，优先级最高。
     def test_card_level_overrides_display_false(self) -> None:
         cfg = self._make_reasoning_config({
@@ -275,7 +275,7 @@ def test_non_mapping_root_uses_display_defaults(tmp_path, content) -> None:
 
 
 class TestToolResultChars:
-    """本地补丁：platforms.feishu.extra.card.tool_result_chars."""
+    """platforms.feishu.extra.card.tool_result_chars."""
 
     def test_default_500(self) -> None:
         assert _make_config({}).tool_result_chars == 500

@@ -34,8 +34,8 @@ class ToolDisplayStep(TypedDict):
     elapsed_ms: float
     result_block: ToolBlock | None
     error_block: ToolBlock | None
-    input_block: ToolBlock | None  # 本地补丁：工具输入参数
-    blocks_omitted: bool  # 本地补丁：超出字节预算，Input/Result 已省略
+    input_block: ToolBlock | None  # 工具输入参数
+    blocks_omitted: bool  # 超出字节预算，Input/Result 已省略
 
 
 @dataclass
@@ -47,7 +47,7 @@ class ToolStep:
     error: str = ""
     result_block: ToolBlock | None = None
     error_block: ToolBlock | None = None
-    input_block: ToolBlock | None = None  # 本地补丁：工具输入参数
+    input_block: ToolBlock | None = None  # 工具输入参数
     started_at: float = 0.0
     elapsed_ms: float = 0.0
 
@@ -60,7 +60,7 @@ class ToolSession:
 _SENSITIVE_NAME_RE = re.compile(
     r"token|secret|password|api[_-]?key|authorization|cookie|credential"
     r"|bearer|session[_-]?id|client[_-]?secret|access[_-]?key"
-    r"|\bak\b|\bsk\b|passwd|\bpwd\b",  # 本地补丁：--ak/--sk、passwd/pwd
+    r"|\bak\b|\bsk\b|passwd|\bpwd\b",  # --ak/--sk、passwd/pwd
     re.IGNORECASE,
 )
 
@@ -240,7 +240,7 @@ def _fenced_block(language: str, content: str) -> ToolBlock:
     return {"language": language, "content": content, "fenced": f"{fence}{language}\n{content}\n{fence}"}
 
 
-# 本地补丁：一个回合内 Input/Result 块内容的 UTF-8 字节总预算。飞书卡片 JSON 上限 30KB，
+# 一个回合内 Input/Result 块内容的 UTF-8 字节总预算。飞书卡片 JSON 上限 30KB，
 # 还要留给正文、思考、面板结构；按工具数公平分配后截断（见 build_display_steps）。Error 块不计入。
 TOOL_BLOCK_BYTES_BUDGET = 9000
 
@@ -341,7 +341,7 @@ class ToolUseTracker:
         if self._session is None:
             return []
         steps: list[ToolDisplayStep] = []
-        # 本地补丁：Input/Result 预算按工具数公平分配（每个工具都显示一部分），再在 Input 与 Result 间分配
+        # Input/Result 预算按工具数公平分配（每个工具都显示一部分），再在 Input 与 Result 间分配
         pairs = []
         for s in self._session.steps:
             no_result = (_resolve_tool_descriptor(s.name) or {}).get("no_result")

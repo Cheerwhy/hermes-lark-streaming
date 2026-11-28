@@ -143,7 +143,7 @@ def _build_tool_panel(
 
 def _build_tool_step_elements(step: ToolDisplayStep) -> list[dict]:
     elements: list[dict] = [_build_tool_step_title(step)]
-    # 本地补丁：有 Input 块时一行 detail 摘要与之重复，不再显示
+    # 有 Input 块时一行 detail 摘要与之重复，不再显示
     detail = None if step.get("input_block") else _build_tool_step_detail(step)
     if detail:
         elements.append(detail)
@@ -192,7 +192,7 @@ def _build_tool_step_detail(step: ToolDisplayStep) -> dict | None:
 def _build_tool_step_output(step: ToolDisplayStep) -> dict | None:
     error_block = step.get("error_block")
     result_block = step.get("result_block")
-    input_block = step.get("input_block")  # 本地补丁：工具输入参数
+    input_block = step.get("input_block")  # 工具输入参数
 
     lines: list[str] = []
     if input_block:
@@ -399,7 +399,7 @@ def _format_elapsed(ms: float) -> str:
     return f"{seconds:.1f}s" if seconds < 60 else f"{int(seconds // 60)}m {int(seconds % 60)}s"
 
 
-# ---- 本地补丁：过程外层统一面板 ----
+# ---- 过程外层统一面板 ----
 
 def _tool_steps(seg: Segment, all_tool_steps: list[ToolDisplayStep]) -> list[ToolDisplayStep]:
     end = seg.tool_end_offset if seg.tool_end_offset else len(all_tool_steps)
@@ -527,7 +527,7 @@ def build_complete_card(
 ) -> dict[str, Any]:
     """完成态流式卡片 — 按 segments 顺序渲染.
 
-    本地补丁：最终回答以外的过程（思考、工具、过渡文字）按时间顺序收进一个外层折叠面板，
+    最终回答以外的过程（思考、工具、过渡文字）按时间顺序收进一个外层折叠面板，
     面板内各项仍可单独折叠；没有过程时与上游一致平铺。
     """
     elements: list[dict] = []
