@@ -128,6 +128,12 @@ class SegmentState:
                 break
         self._new_tool(tool_step_count - 1)
 
+    def mark_tool_segments_dirty(self) -> None:
+        """本地补丁：工具预算按工具数平分，份额变化时所有工具面板都要按新份额重画."""
+        for seg in self.segments:
+            if seg.type == SegmentType.TOOL:
+                seg.dirty = True
+
     def split_tool_segment(
         self,
         index: int,

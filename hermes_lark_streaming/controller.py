@@ -345,6 +345,8 @@ class StreamCardController(StreamingController):
                 turn.clarify_prompt.dirty = True
         if not turn.closing:
             segments = turn.session.segment_state
+            # 本地补丁：任一工具开始/结束都会改变公平份额，所有工具面板一起重画，保证流式阶段总量也不超预算
+            segments.mark_tool_segments_dirty()
             if new_step:
                 segments.on_tool_event(len(turn.tools))
             else:

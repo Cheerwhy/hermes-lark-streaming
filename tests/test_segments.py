@@ -206,3 +206,18 @@ class TestMultiRound:
         assert state.segments[2].tool_end_offset == 3  # tool1 finalized by tool2
         assert state.segments[4].tool_end_offset == 5  # tool2 finalized by finalize
         assert state.segments[5].elapsed_ms > 0  # r2 finalized by a2
+
+
+def test_mark_tool_segments_dirty_only_touches_tool_segments():
+    """本地补丁：预算按工具数平分，新工具到来时所有工具面板按新份额重画."""
+    from hermes_lark_streaming.streaming.segments import SegmentState, SegmentType
+
+    state = SegmentState()
+    state.on_tool_event(1)
+    state.on_reasoning_delta("think")
+    state.on_tool_event(2)
+    for seg in state.segments:
+        seg.dirty = False
+    state.mark_tool_segments_dirty()
+    assert [seg.dirty for seg in state.segments] == [seg.type == SegmentType.TOOL for seg in state.segments]
+    assert sum(seg.type == SegmentType.TOOL for seg in state.segments) == 2

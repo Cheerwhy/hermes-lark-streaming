@@ -502,3 +502,39 @@ async def test_error_text_uses_card_redaction(controller):
 
 def test_preview_keeps_combined_short_flags():
     assert _payload_preview("mkdir -pv /tmp/x && cp -pr a b", 500) == "mkdir -pv /tmp/x && cp -pr a b"
+
+
+
+async def _three_tool_segments(tmp_path):
+    cfg = Config(tmp_path, extra={"card": {"show_reasoning": True}})
+    client = create_autospec(FeishuClient, instance=True)
+    client.cardkit_create.return_value = "card"
+    client.reply_card_by_id.return_value = "message"
+    controller = StreamCardController(cfg, client)
+    await controller.frame("t", "chat", "", reply_to="in", source_id="in")
+    controller._schedule_flush = lambda session: None  # 只看 dirty 标记，不触发真实刷新
+    for call_id in ("1", "2"):
+        await controller.observe("in", "tool_start", {"tool_name": "terminal", "tool_call_id": call_id})
+        await controller.observe("in", "reasoning", {"kind": "reasoning", "delta": "think"})
+    segs = controller.turns["t"].session.segment_state.segments
+    for seg in segs:
+        seg.dirty = False
+    return controller, segs
+
+
+@pytest.mark.asyncio
+async def test_new_tool_marks_all_tool_panels_dirty(tmp_path):
+    controller, segs = await _three_tool_segments(tmp_path)
+    await controller.observe("in", "tool_start", {"tool_name": "terminal", "tool_call_id": "3"})
+    tool_segs = [seg for seg in segs if seg.type.value == "tool"]
+    assert len(tool_segs) == 3 and all(seg.dirty for seg in tool_segs)
+    await controller.close()
+
+
+@pytest.mark.asyncio
+async def test_tool_result_marks_all_tool_panels_dirty(tmp_path):
+    controller, segs = await _three_tool_segments(tmp_path)
+    await controller.observe("in", "tool_end", {"tool_name": "terminal", "tool_call_id": "2", "result": "x" * 100})
+    tool_segs = [seg for seg in segs if seg.type.value == "tool"]
+    assert len(tool_segs) == 2 and all(seg.dirty for seg in tool_segs)
+    await controller.close()
