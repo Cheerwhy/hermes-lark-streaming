@@ -538,3 +538,24 @@ async def test_tool_result_marks_all_tool_panels_dirty(tmp_path):
     tool_segs = [seg for seg in segs if seg.type.value == "tool"]
     assert len(tool_segs) == 2 and all(seg.dirty for seg in tool_segs)
     await controller.close()
+
+
+@pytest.mark.asyncio
+async def test_late_reasoning_tail_does_not_fold_answer(tmp_path):
+    """用户反馈复现：思考尾巴晚于正文第一帧到达，完成态正文不能被收进折叠面板."""
+    cfg = Config(tmp_path, extra={"card": {"show_reasoning": True}})
+    client = create_autospec(FeishuClient, instance=True)
+    client.cardkit_create.return_value = "card"
+    client.reply_card_by_id.return_value = "message"
+    controller = StreamCardController(cfg, client)
+    await controller.frame("t", "chat", "", reply_to="in", source_id="in")
+    await controller.observe("in", "reasoning", {"kind": "reasoning", "delta": "想了很多", "iteration": 1})
+    await controller.frame("t", "chat", "正文开头", reply_to="in", source_id="in")
+    await controller.observe("in", "reasoning", {"kind": "reasoning", "delta": "尾巴", "iteration": 1})
+    await controller.frame("t", "chat", "正文开头正文后续", reply_to="in", source_id="in", finalize=True)
+    card = client.cardkit_update.call_args.args[1]
+    top_md = [e["content"] for e in card["body"]["elements"] if e.get("tag") == "markdown"]
+    assert top_md[0] == "正文开头正文后续"
+    outer = card["body"]["elements"][0]
+    assert outer["tag"] == "collapsible_panel" and "正文" not in str(outer)
+    assert "想了很多尾巴" in str(outer)

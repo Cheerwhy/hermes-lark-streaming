@@ -259,7 +259,11 @@ class StreamCardController(StreamingController):
             if session.state.is_terminal:
                 return
             if kind == "reasoning" and self._cfg.show_reasoning:
-                session.segment_state.on_reasoning_delta(str(payload.get("delta", "")))
+                iteration = payload.get("iteration")
+                session.segment_state.on_reasoning_delta(
+                    str(payload.get("delta", "")),
+                    iteration=iteration if type(iteration) is int else None,
+                )
             elif kind in {"tool_start", "tool_end"}:
                 self._tool_event(turn, kind, payload)
             elif kind == "usage":

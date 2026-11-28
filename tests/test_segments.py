@@ -221,3 +221,39 @@ def test_mark_tool_segments_dirty_only_touches_tool_segments():
     state.mark_tool_segments_dirty()
     assert [seg.dirty for seg in state.segments] == [seg.type == SegmentType.TOOL for seg in state.segments]
     assert sum(seg.type == SegmentType.TOOL for seg in state.segments) == 2
+
+
+# ---- 用户反馈：同一次模型调用里晚到的思考尾巴被拆成新段，把正文夹进折叠面板 ----
+
+def test_late_reasoning_tail_same_iteration_rejoins_first_segment():
+    from hermes_lark_streaming.streaming.segments import SegmentState, SegmentType
+
+    state = SegmentState()
+    state.on_reasoning_delta("想了很多", iteration=1)
+    state.on_answer_delta("正文开头")
+    state.on_reasoning_delta("尾巴", iteration=1)  # 走后台队列晚到
+    state.on_answer_delta("正文后续")
+    assert [s.type for s in state.segments] == [SegmentType.REASONING, SegmentType.ANSWER]
+    assert state.segments[0].text == "想了很多尾巴"
+    assert state.segments[0].dirty is True
+    assert state.segments[1].text == "正文开头正文后续"
+
+
+def test_new_iteration_after_tool_starts_new_reasoning_segment():
+    from hermes_lark_streaming.streaming.segments import SegmentState, SegmentType
+
+    state = SegmentState()
+    state.on_reasoning_delta("first", iteration=1)
+    state.on_tool_event(1)
+    state.on_reasoning_delta("second", iteration=2)
+    assert [s.type for s in state.segments] == [SegmentType.REASONING, SegmentType.TOOL, SegmentType.REASONING]
+
+
+def test_reasoning_without_iteration_keeps_upstream_behaviour():
+    from hermes_lark_streaming.streaming.segments import SegmentState, SegmentType
+
+    state = SegmentState()
+    state.on_reasoning_delta("a")
+    state.on_answer_delta("x")
+    state.on_reasoning_delta("b")
+    assert [s.type for s in state.segments] == [SegmentType.REASONING, SegmentType.ANSWER, SegmentType.REASONING]
