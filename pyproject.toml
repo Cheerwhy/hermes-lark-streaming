@@ -55,7 +55,7 @@ module = "lark_oapi.*"
 ignore_missing_imports = true
 
 [[tool.mypy.overrides]]
-module = ["agent.i18n", "gateway.*", "hermes_cli.*", "hermes_constants", "plugins.platforms.feishu.*"]
+module = ["agent.i18n", "agent.redact", "gateway.*", "hermes_cli.*", "hermes_constants", "plugins.platforms.feishu.*"]
 ignore_missing_imports = true
 
 [tool.pytest.ini_options]
