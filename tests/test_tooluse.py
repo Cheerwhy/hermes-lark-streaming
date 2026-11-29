@@ -335,3 +335,67 @@ class TestToolUseTracker:
         tracker.record_end("read", output="ok")
         steps = tracker.build_display_steps()
         assert steps[0]["elapsed_ms"] == pytest.approx(2500.0)
+
+
+# ---- 工具块字节预算 ----
+from hermes_lark_streaming.streaming.tooluse import TOOL_BLOCK_BYTES_BUDGET  # noqa: E402
+
+
+def _block_bytes(step) -> int:
+    return sum(len((step.get(k) or {}).get("content", "").encode()) for k in ("input_block", "result_block"))
+
+
+def _run(costs):
+    """costs: [(input_text, output_text)] → display steps."""
+    tracker = ToolUseTracker()
+    for inp, out in costs:
+        step = tracker.record_start("terminal", "cmd", input_text=inp)
+        tracker.record_end("terminal", target=step, output=out)
+    return tracker.build_display_steps()
+
+
+def test_budget_shared_evenly_across_steps():
+    """按工具数平均分配，每个工具都显示一部分，总量不超预算."""
+    steps = _run([("参" * 500, "果" * 2000)] * 30)
+    assert sum(_block_bytes(s) for s in steps) <= TOOL_BLOCK_BYTES_BUDGET
+    assert all(s["result_block"] is not None and s["input_block"] is not None for s in steps)
+    assert not any(s["blocks_omitted"] for s in steps)
+    sizes = [_block_bytes(s) for s in steps]
+    assert max(sizes) - min(sizes) <= 64  # 份额基本相等
+
+
+def test_unused_share_goes_to_larger_steps():
+    steps = _run([("a", "small"), ("b", "x" * 20000)])
+    assert "small" in steps[0]["result_block"]["content"]
+    big = _block_bytes(steps[1])
+    assert TOOL_BLOCK_BYTES_BUDGET - 200 <= big + _block_bytes(steps[0]) <= TOOL_BLOCK_BYTES_BUDGET
+
+
+def test_short_input_kept_whole_when_output_is_huge():
+    steps = _run([('{"command": "cat big.log"}', "x" * 50000)])
+    content = steps[0]["input_block"]["content"]
+    assert '"command": "cat big.log"' in content and "已截断" not in content
+    assert _block_bytes(steps[0]) <= TOOL_BLOCK_BYTES_BUDGET
+
+
+def test_shrunk_block_marks_truncation_and_stays_valid_utf8():
+    steps = _run([("参" * 10, "果" * 9000)])
+    content = steps[0]["result_block"]["content"]
+    assert "已截断" in content
+    content.encode("utf-8")  # 不能切出半个字符
+    assert steps[0]["result_block"]["fenced"].endswith("```")
+
+
+def test_steps_fitting_budget_untouched():
+    steps = _run([("in", "out")] * 3)
+    assert all(s["result_block"]["content"] == "out" for s in steps)
+
+
+def test_error_block_exempt_from_budget():
+    tracker = ToolUseTracker()
+    for _ in range(30):
+        step = tracker.record_start("terminal", "cmd", input_text="参" * 500)
+        tracker.record_end("terminal", target=step, output="果" * 500)
+    failing = tracker.record_start("terminal", "cmd")
+    tracker.record_end("terminal", target=failing, error="boom")
+    assert tracker.build_display_steps()[-1]["error_block"] is not None

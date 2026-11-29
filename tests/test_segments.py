@@ -206,3 +206,66 @@ class TestMultiRound:
         assert state.segments[2].tool_end_offset == 3  # tool1 finalized by tool2
         assert state.segments[4].tool_end_offset == 5  # tool2 finalized by finalize
         assert state.segments[5].elapsed_ms > 0  # r2 finalized by a2
+
+
+def test_mark_tool_segments_dirty_only_touches_tool_segments():
+    """预算按工具数平分，新工具到来时所有工具面板按新份额重画."""
+    from hermes_lark_streaming.streaming.segments import SegmentState, SegmentType
+
+    state = SegmentState()
+    state.on_tool_event(1)
+    state.on_reasoning_delta("think")
+    state.on_tool_event(2)
+    for seg in state.segments:
+        seg.dirty = False
+    state.mark_tool_segments_dirty()
+    assert [seg.dirty for seg in state.segments] == [seg.type == SegmentType.TOOL for seg in state.segments]
+    assert sum(seg.type == SegmentType.TOOL for seg in state.segments) == 2
+
+
+# ---- 同一次模型调用里晚到的思考尾巴被拆成新段，把正文夹进折叠面板 ----
+
+def test_late_reasoning_tail_same_iteration_rejoins_first_segment():
+    from hermes_lark_streaming.streaming.segments import SegmentState, SegmentType
+
+    state = SegmentState()
+    state.on_reasoning_delta("想了很多", iteration=1)
+    state.on_answer_delta("正文开头")
+    state.on_reasoning_delta("尾巴", iteration=1)  # 走后台队列晚到
+    state.on_answer_delta("正文后续")
+    assert [s.type for s in state.segments] == [SegmentType.REASONING, SegmentType.ANSWER]
+    assert state.segments[0].text == "想了很多尾巴"
+    assert state.segments[0].dirty is True
+    assert state.segments[1].text == "正文开头正文后续"
+
+
+def test_new_iteration_after_tool_starts_new_reasoning_segment():
+    from hermes_lark_streaming.streaming.segments import SegmentState, SegmentType
+
+    state = SegmentState()
+    state.on_reasoning_delta("first", iteration=1)
+    state.on_tool_event(1)
+    state.on_reasoning_delta("second", iteration=2)
+    assert [s.type for s in state.segments] == [SegmentType.REASONING, SegmentType.TOOL, SegmentType.REASONING]
+
+
+def test_reasoning_without_iteration_keeps_upstream_behaviour():
+    from hermes_lark_streaming.streaming.segments import SegmentState, SegmentType
+
+    state = SegmentState()
+    state.on_reasoning_delta("a")
+    state.on_answer_delta("x")
+    state.on_reasoning_delta("b")
+    assert [s.type for s in state.segments] == [SegmentType.REASONING, SegmentType.ANSWER, SegmentType.REASONING]
+
+
+def test_late_reasoning_tail_after_tool_start_stays_before_tool():
+    """思考走后台队列，可能晚于同一次调用的 tool_start；仍应留在工具面板之前的原思考段."""
+    from hermes_lark_streaming.streaming.segments import SegmentState, SegmentType
+
+    state = SegmentState()
+    state.on_reasoning_delta("先想", iteration=1)
+    state.on_tool_event(1)
+    state.on_reasoning_delta("再补一句", iteration=1)
+    assert [s.type for s in state.segments] == [SegmentType.REASONING, SegmentType.TOOL]
+    assert state.segments[0].text == "先想再补一句"

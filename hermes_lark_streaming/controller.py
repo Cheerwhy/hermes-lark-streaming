@@ -3,8 +3,10 @@
 from __future__ import annotations
 
 import asyncio
+import contextlib
 import json
 import logging
+import re
 import time
 from collections import OrderedDict
 from dataclasses import dataclass, field
@@ -21,6 +23,60 @@ from .streaming.session import CardSession, SessionState
 from .streaming.tooluse import ToolStatus, ToolStep, redact_inline_secrets
 
 _logger = logging.getLogger(__name__)
+
+
+# 插件与宿主规则都覆盖不到的凭证写法
+_QUERY_SECRET_RE = re.compile(
+    r"([?&](?:access_token|token|api_?key|key|secret|sig|signature|password|passwd|ak|sk|auth)=)[^&#\s\"']+",
+    re.IGNORECASE,
+)
+# -p<密码>（mysql 风格）：至少 4 个字符且含数字/大写/符号，避免误伤 -pv、-pr 这类组合参数
+_ATTACHED_PASSWORD_RE = re.compile(r"(^|\s)(-p)(?=[^\s/.~-])(?=\S*[A-Z0-9!@#$%^&*])\S{4,}")
+_NAME_VALUE_SECRET_RE = re.compile(
+    r'("name"\s*:\s*"[^"]*(?:key|token|secret|password|auth|cookie)[^"]*"\s*,\s*"value"\s*:\s*")[^"]*(")',
+    re.IGNORECASE,
+)
+# 超过这个长度的原文先粗截断，再做 JSON 美化和正则脱敏，避免在网关事件循环上处理整份大结果
+_PREVIEW_PRETTY_MAX = 64 * 1024
+
+
+def _redact_for_card(text: str) -> str:
+    """发到飞书前的统一脱敏：Hermes 核心规则（强制、含 URL 凭证）+ 插件规则 + 补充规则."""
+    try:
+        from agent.redact import redact_sensitive_text
+
+        text = redact_sensitive_text(text, force=True, redact_url_credentials=True)
+    except Exception:  # 宿主脱敏不可用时退回插件自带规则
+        _logger.debug("core redaction unavailable", exc_info=True)
+    text = redact_inline_secrets(text)
+    text = _QUERY_SECRET_RE.sub(r"\1[redacted]", text)
+    text = _ATTACHED_PASSWORD_RE.sub(r"\1\2[redacted]", text)
+    return _NAME_VALUE_SECRET_RE.sub(r"\1[redacted]\2", text)
+
+
+def _payload_preview(result: Any, limit: int) -> str:
+    """工具输入参数 / 成功结果的卡片预览——JSON 美化、统一脱敏、按字数截断并注明总长."""
+    if limit <= 0 or result is None:
+        return ""
+    if isinstance(result, (dict, list)):
+        raw = json.dumps(result, ensure_ascii=False, indent=2, default=str)
+    else:
+        raw = str(result).replace("\r\n", "\n").strip()
+    total = len(raw)
+    if total > _PREVIEW_PRETTY_MAX:
+        text = raw[: limit * 4 + 4096]
+    else:
+        text = raw
+        if text[:1] in "{[" and not isinstance(result, (dict, list)):
+            with contextlib.suppress(ValueError):
+                text = json.dumps(json.loads(text), ensure_ascii=False, indent=2)
+            total = len(text)
+    if not text.strip():
+        return ""
+    text = _redact_for_card(text)
+    if len(text) > limit or total > len(text):
+        text = f"{text[:limit]}\n… (共 {max(total, len(text))} 字, 已截断)"
+    return text
 
 
 @dataclass
@@ -47,6 +103,7 @@ class StreamCardController(StreamingController):
         self._pending_tools: OrderedDict[int, Turn] = OrderedDict()
 
     def _cleanup_session(self, session: CardSession) -> None:
+        session.stop_process_ticker()
         session.flush.mark_completed()
         if session.image_resolver:
             session.image_resolver.cancel_pending()
@@ -203,7 +260,11 @@ class StreamCardController(StreamingController):
             if session.state.is_terminal:
                 return
             if kind == "reasoning" and self._cfg.show_reasoning:
-                session.segment_state.on_reasoning_delta(str(payload.get("delta", "")))
+                iteration = payload.get("iteration")
+                session.segment_state.on_reasoning_delta(
+                    str(payload.get("delta", "")),
+                    iteration=iteration if type(iteration) is int else None,
+                )
             elif kind in {"tool_start", "tool_end"}:
                 self._tool_event(turn, kind, payload)
             elif kind == "usage":
@@ -244,7 +305,11 @@ class StreamCardController(StreamingController):
             args = payload.get("args") or {}
             detail = next((str(args[k]) for k in ("command", "path", "query", "url") if args.get(k)), "")
             detail = " ".join(redact_inline_secrets(detail).split())
-            step = tracker.record_start(name, detail[:200] + ("…" if len(detail) > 200 else ""))
+            # 完整参数脱敏截断后作为 Input 块（tool_result_chars=0 时不展示）
+            input_text = _payload_preview(args, self._cfg.tool_result_chars) if args else ""
+            step = tracker.record_start(
+                name, detail[:200] + ("…" if len(detail) > 200 else ""), input_text=input_text,
+            )
             if step is not None:
                 turn.tools[call_id] = step
         else:
@@ -258,14 +323,15 @@ class StreamCardController(StreamingController):
             error = bool(payload.get("is_error")) or payload.get("status") in {"error", "failed"}
             error_text = ""
             if error:
-                error_text = redact_inline_secrets(
+                error_text = _redact_for_card(
                     str(payload.get("error_message") or payload.get("result") or "Tool failed")
                 )
                 error_text = " ".join(error_text.split())
                 if len(error_text) > 200:
                     error_text = error_text[:200] + "…"
-            # Hook 的完整 result 属于模型上下文，不在卡片重复展示
-            tracker.record_end(name, target=step, error=error_text)
+            # 成功结果脱敏后截断预览入卡（tool_result_chars=0 时保持上游的不展示）
+            output = "" if error else _payload_preview(payload.get("result"), self._cfg.tool_result_chars)
+            tracker.record_end(name, target=step, error=error_text, output=output)
             step.elapsed_ms = float(payload.get("duration_ms") or (time.time() - step.started_at) * 1000)
             if step.name == "clarify" and turn.clarify_prompt is not None:
                 result = payload.get("result")
@@ -284,6 +350,8 @@ class StreamCardController(StreamingController):
                 turn.clarify_prompt.dirty = True
         if not turn.closing:
             segments = turn.session.segment_state
+            # 任一工具开始/结束都会改变公平份额，所有工具面板一起重画，保证流式阶段总量也不超预算
+            segments.mark_tool_segments_dirty()
             if new_step:
                 segments.on_tool_event(len(turn.tools))
             else:
