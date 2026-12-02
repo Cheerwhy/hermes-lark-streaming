@@ -11,6 +11,7 @@ from hermes_lark_streaming.cardkit.builder import (
     _build_header,
     _build_reasoning_panel,
     _build_tool_panel,
+    _build_tool_step_output,
     _compact,
     _escape_md,
     _format_elapsed,
@@ -26,6 +27,7 @@ from hermes_lark_streaming.cardkit.markdown import (
     optimize_markdown_style,
 )
 from hermes_lark_streaming.streaming.segments import Segment
+from hermes_lark_streaming.streaming.tooluse import _fenced_block
 
 # --- Markdown 优化 ---
 
@@ -393,6 +395,22 @@ def _seg(seg_type: str, text: str = "", **kwargs: int | float) -> Segment:
     return seg
 
 
+def _outer(card: dict) -> dict:
+    """完成态卡片顶层第一个元素是过程外层面板."""
+    first = card["body"]["elements"][0]
+    assert first.get("tag") == "collapsible_panel", first
+    return first
+
+
+def _step(status: str = "success", name: str = "terminal") -> dict:
+    return {**_STEP_RUNNING, "name": name, "title": name, "status": status, "input_block": None}
+
+
+def _title(panel: dict) -> str:
+    title = panel["header"]["title"]
+    return str(title.get("i18n_content") or "") + title.get("content", "")
+
+
 class TestBuildSegmentCompleteCard:
     def test_empty_segments_and_skipped_reasoning(self) -> None:
         """空 segments 渲染 Done；空 reasoning 被跳过."""
@@ -428,7 +446,8 @@ class TestBuildSegmentCompleteCard:
             segments=[_seg("tool", tool_offset=1, tool_end_offset=3)],
             all_tool_steps=steps,
         )
-        tool_elements = [e for e in card["body"]["elements"] if e.get("tag") == "collapsible_panel"]
+        outer = _outer(card)
+        tool_elements = [e for e in outer["elements"] if e.get("tag") == "collapsible_panel"]
         assert len(tool_elements) == 1
         assert len(tool_elements[0].get("elements", [])) == 2  # steps[1:3]
 
@@ -443,12 +462,14 @@ class TestBuildSegmentCompleteCard:
             ],
             all_tool_steps=[_STEP_SUCCESS, _STEP_RUNNING],
         )
-        contents = [str(e) for e in card["body"]["elements"]]
-        r1 = next(i for i, c in enumerate(contents) if "r1" in c)
-        a1 = next(i for i, c in enumerate(contents) if "a1" in c)
-        r2 = next(i for i, c in enumerate(contents) if "r2" in c)
-        a2 = next(i for i, c in enumerate(contents) if "a2" in c)
-        assert r1 < a1 < r2 < a2
+        # r1/a1/工具/r2 进外层面板（保持时间顺序），只有最终回答 a2 在顶层
+        inner = [str(e) for e in _outer(card)["elements"]]
+        r1 = next(i for i, c in enumerate(inner) if "r1" in c)
+        a1 = next(i for i, c in enumerate(inner) if "a1" in c)
+        r2 = next(i for i, c in enumerate(inner) if "r2" in c)
+        assert r1 < a1 < r2
+        top = card["body"]["elements"]
+        assert top[1].get("tag") == "markdown" and top[1]["content"] == "a2"
 
     def test_tool_end_offset_zero_uses_all_steps(self) -> None:
         steps = [_STEP_SUCCESS, _STEP_RUNNING]
@@ -456,8 +477,8 @@ class TestBuildSegmentCompleteCard:
             segments=[_seg("tool", tool_offset=0, tool_end_offset=0)],
             all_tool_steps=steps,
         )
-        inner = next(e for e in card["body"]["elements"] if e.get("tag") == "collapsible_panel")["elements"]
-        assert len(inner) == 2
+        tool_panel = _outer(card)["elements"][0]
+        assert len(tool_panel["elements"]) == 2
 
     def test_complete_card_width_mode_default(self) -> None:
         card = build_complete_card(
@@ -643,3 +664,223 @@ class TestCompleteCardFooter:
         )
         tags = [e.get("tag") for e in card["body"]["elements"]]
         assert "hr" not in tags
+
+
+class TestToolStepInputBlock:
+    """工具步骤 Input 块."""
+
+    @staticmethod
+    def _step(**blocks):
+        base = {"name": "terminal", "title": "Terminal", "status": "success", "detail": "", "output": "",
+                "error": "", "icon": "tool", "elapsed_ms": 0,
+                "input_block": None, "result_block": None, "error_block": None}
+        base.update(blocks)
+        return base
+
+    def test_input_only(self) -> None:
+        out = _build_tool_step_output(self._step(input_block=_fenced_block("json", '{"a": 1}')))
+        assert out is not None
+        assert "**Input**" in out["text"]["content"]
+
+    def test_input_before_result(self) -> None:
+        out = _build_tool_step_output(self._step(
+            input_block=_fenced_block("json", '{"a": 1}'), result_block=_fenced_block("text", "ok")))
+        content = out["text"]["content"]
+        assert content.index("**Input**") < content.index("**Result**")
+
+    def test_input_before_error(self) -> None:
+        out = _build_tool_step_output(self._step(
+            input_block=_fenced_block("json", '{"a": 1}'), error_block=_fenced_block("text", "boom")))
+        content = out["text"]["content"]
+        assert content.index("**Input**") < content.index("**Error**")
+
+    def test_no_blocks_returns_none(self) -> None:
+        assert _build_tool_step_output(self._step()) is None
+
+
+class TestProcessOuterPanel:
+    """完成态把最终回答以外的过程收进外层统一折叠面板."""
+
+    def test_process_wrapped_in_outer_panel(self) -> None:
+        card = build_complete_card(
+            segments=[_seg("tool", tool_offset=0, tool_end_offset=1), _seg("reasoning", "think"),
+                      _seg("answer", "final")],
+            all_tool_steps=[_step()], footer_enabled=False,
+        )
+        els = card["body"]["elements"]
+        assert els[0]["tag"] == "collapsible_panel" and els[0]["expanded"] is False
+        inner = [e["tag"] for e in els[0]["elements"]]
+        assert inner == ["collapsible_panel", "collapsible_panel"]
+        assert "think" not in str(els[0]["elements"][0]) and "think" in str(els[0]["elements"][1])
+        assert els[1]["tag"] == "markdown" and els[1]["content"] == "final"
+        assert len(els) == 2
+
+    def test_interim_answer_goes_into_outer_panel(self) -> None:
+        card = build_complete_card(
+            segments=[_seg("answer", "我先查一下"), _seg("tool", tool_offset=0, tool_end_offset=1),
+                      _seg("answer", "最终")],
+            all_tool_steps=[_step()], footer_enabled=False,
+        )
+        outer = _outer(card)
+        assert "我先查一下" in str(outer)
+        top_md = [e["content"] for e in card["body"]["elements"] if e.get("tag") == "markdown"]
+        assert top_md == ["最终"]
+
+    def test_answer_only_has_no_outer_panel(self) -> None:
+        card = build_complete_card(segments=[_seg("answer", "hello")], all_tool_steps=[], footer_enabled=False)
+        assert not any(e.get("tag") == "collapsible_panel" for e in card["body"]["elements"])
+
+    def test_outer_title_counts_and_elapsed(self) -> None:
+        steps = [_step(), _step(), _step("error"), _step()]
+        card = build_complete_card(
+            segments=[_seg("reasoning", "r1"), _seg("tool", tool_offset=0, tool_end_offset=2),
+                      _seg("reasoning", "r2"), _seg("tool", tool_offset=2, tool_end_offset=4),
+                      _seg("answer", "done")],
+            all_tool_steps=steps, footer_data={"duration": 60.7}, footer_enabled=False,
+        )
+        title = _title(_outer(card))
+        assert "💭 2" in title and "🔧 4" in title and "❌ 1" in title
+        assert _format_elapsed(60700) in title
+
+    def test_outer_title_omits_zero_failures(self) -> None:
+        card = build_complete_card(
+            segments=[_seg("tool", tool_offset=0, tool_end_offset=1), _seg("answer", "ok")],
+            all_tool_steps=[_step()], footer_enabled=False,
+        )
+        title = _title(_outer(card))
+        assert "❌" not in title and "💭" not in title and "🔧 1" in title
+
+    def test_outer_panel_expanded_follows_config(self) -> None:
+        card = build_complete_card(
+            segments=[_seg("reasoning", "r"), _seg("answer", "a")],
+            all_tool_steps=[], panel_expanded=True, footer_enabled=False,
+        )
+        outer = _outer(card)
+        assert outer["expanded"] is True
+        assert outer["elements"][0]["expanded"] is True
+
+    def test_trailing_tool_without_answer_has_no_done(self) -> None:
+        # 有外层面板但没有最终回答（拆卡封存、审批中）时不写误导性的 "Done."
+        card = build_complete_card(
+            segments=[_seg("answer", "我先查一下"), _seg("tool", tool_offset=0, tool_end_offset=1)],
+            all_tool_steps=[_step()], footer_enabled=False,
+        )
+        outer = _outer(card)
+        assert "我先查一下" in str(outer)
+        top = card["body"]["elements"][1:]
+        assert not any("Done" in str(e) or "完成" in str(e) for e in top)
+        assert not any("我先查一下" in str(e) for e in top)
+
+    def test_seal_card_without_footer_data(self) -> None:
+        card = build_complete_card(
+            segments=[_seg("tool", tool_offset=0, tool_end_offset=1)],
+            all_tool_steps=[_step()], footer_data=None, footer_enabled=False,
+        )
+        title = _title(_outer(card))
+        assert "🔧 1" in title and "s)" not in title and not title.rstrip().endswith("s")
+
+    def test_hidden_tools_only_no_outer_panel(self) -> None:
+        card = build_complete_card(
+            segments=[_seg("tool", tool_offset=0, tool_end_offset=1)],
+            all_tool_steps=[_step()], show_tool_use=False, footer_enabled=False,
+        )
+        assert not any(e.get("tag") == "collapsible_panel" for e in card["body"]["elements"])
+
+    def test_hidden_tools_not_counted(self) -> None:
+        card = build_complete_card(
+            segments=[_seg("reasoning", "r"), _seg("tool", tool_offset=0, tool_end_offset=1),
+                      _seg("answer", "a")],
+            all_tool_steps=[_step()], show_tool_use=False, footer_enabled=False,
+        )
+        title = _title(_outer(card))
+        assert "💭 1" in title and "🔧" not in title
+
+
+class TestFinalReviewFixes:
+    """隐藏工具不作分界、卡片字节预算."""
+
+    def test_hidden_trailing_tool_does_not_hide_answer(self) -> None:
+        card = build_complete_card(
+            segments=[_seg("reasoning", "think"), _seg("answer", "FULL ANSWER"),
+                      _seg("tool", tool_offset=0, tool_end_offset=1)],
+            all_tool_steps=[_step()], show_tool_use=False, footer_enabled=False,
+        )
+        top_md = [e["content"] for e in card["body"]["elements"] if e.get("tag") == "markdown"]
+        assert top_md == ["FULL ANSWER"]
+        assert "FULL ANSWER" not in str(_outer(card))
+
+    def test_empty_tool_slice_is_not_a_boundary(self) -> None:
+        card = build_complete_card(
+            segments=[_seg("answer", "A"), _seg("tool", tool_offset=5, tool_end_offset=5)],
+            all_tool_steps=[_step()], footer_enabled=False,
+        )
+        top_md = [e["content"] for e in card["body"]["elements"] if e.get("tag") == "markdown"]
+        assert top_md == ["A"]
+
+    def test_many_chinese_tool_steps_fit_card_size_limit(self) -> None:
+        import json
+
+        from hermes_lark_streaming.streaming.tooluse import ToolUseTracker
+
+        tracker = ToolUseTracker()
+        for _ in range(24):  # 约 24 步后流式阶段会按元素数拆卡
+            step = tracker.record_start("terminal", "kubectl get pods", input_text="参" * 500)
+            tracker.record_end("terminal", target=step, output="果" * 500)
+        card = build_complete_card(
+            segments=[_seg("tool", tool_offset=0, tool_end_offset=24), _seg("answer", "结论" * 200)],
+            all_tool_steps=tracker.build_display_steps(), footer_data={"duration": 30.0},
+        )
+        assert len(json.dumps(card, ensure_ascii=False).encode()) <= 30 * 1024
+
+    def test_omitted_blocks_render_a_note(self) -> None:
+        out = _build_tool_step_output({**_step(), "blocks_omitted": True})
+        assert out is not None and "已省略" in out["text"]["content"]
+
+
+class TestDetailNotDuplicatedWithInput:
+    """有 Input 块时不再重复显示一行 detail 摘要."""
+
+    def test_detail_hidden_when_input_block_present(self) -> None:
+        from hermes_lark_streaming.cardkit.builder import _build_tool_step_elements
+
+        step = {**_step(), "detail": "ls -la", "input_block": _fenced_block("json", '{"command": "ls -la"}')}
+        els = _build_tool_step_elements(step)
+        assert sum("ls -la" in str(e) for e in els) == 1  # 只在 Input 块里出现一次
+
+    def test_detail_kept_without_input_block(self) -> None:
+        from hermes_lark_streaming.cardkit.builder import _build_tool_step_elements
+
+        els = _build_tool_step_elements({**_step(), "detail": "ls -la"})
+        assert any("ls -la" in str(e) for e in els)
+
+
+class TestFinalAnswerBoundaryIsLastTool:
+    """复现：思考整段晚于正文到达（段序 [正文, 思考]），完成态不能把整段正文折叠进面板."""
+
+    def test_reasoning_arriving_after_answer_keeps_answer_on_top(self) -> None:
+        card = build_complete_card(
+            segments=[_seg("answer", "FULL ANSWER"), _seg("reasoning", "think")],
+            all_tool_steps=[], footer_enabled=False,
+        )
+        outer = _outer(card)
+        assert "think" in str(outer) and "FULL ANSWER" not in str(outer)
+        top_md = [e["content"] for e in card["body"]["elements"] if e.get("tag") == "markdown"]
+        assert top_md == ["FULL ANSWER"]
+
+    def test_late_reasoning_after_final_answer_with_tools(self) -> None:
+        card = build_complete_card(
+            segments=[_seg("answer", "我先查一下"), _seg("tool", tool_offset=0, tool_end_offset=1),
+                      _seg("answer", "最终"), _seg("reasoning", "晚到的思考")],
+            all_tool_steps=[_step()], footer_enabled=False,
+        )
+        outer = _outer(card)
+        assert "我先查一下" in str(outer) and "晚到的思考" in str(outer)
+        top_md = [e["content"] for e in card["body"]["elements"] if e.get("tag") == "markdown"]
+        assert top_md == ["最终"]
+
+
+def test_running_process_title_uses_whole_seconds() -> None:
+    from hermes_lark_streaming.cardkit.builder import _process_title
+
+    assert _process_title(1, 2, 0, 5400, running=True) == "💭 1 · 🔧 2 · ⏳ 5s"
+    assert _process_title(0, 0, 0, 0, running=True) == "⏳"

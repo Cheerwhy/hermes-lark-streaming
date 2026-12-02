@@ -143,7 +143,8 @@ def _build_tool_panel(
 
 def _build_tool_step_elements(step: ToolDisplayStep) -> list[dict]:
     elements: list[dict] = [_build_tool_step_title(step)]
-    detail = _build_tool_step_detail(step)
+    # 有 Input 块时一行 detail 摘要与之重复，不再显示
+    detail = None if step.get("input_block") else _build_tool_step_detail(step)
     if detail:
         elements.append(detail)
     output = _build_tool_step_output(step)
@@ -191,8 +192,15 @@ def _build_tool_step_detail(step: ToolDisplayStep) -> dict | None:
 def _build_tool_step_output(step: ToolDisplayStep) -> dict | None:
     error_block = step.get("error_block")
     result_block = step.get("result_block")
+    input_block = step.get("input_block")  # 工具输入参数
 
     lines: list[str] = []
+    if input_block:
+        lines.append("**Input**")
+        lines.append(
+            input_block.get("fenced")
+            or _format_code_block(input_block.get("content", ""), input_block.get("language", "json"))
+        )
     if error_block:
         lines.append("**Error**")
         lines.append(
@@ -205,6 +213,9 @@ def _build_tool_step_output(step: ToolDisplayStep) -> dict | None:
             result_block.get("fenced")
             or _format_code_block(result_block.get("content", ""), result_block.get("language", "json"))
         )
+
+    if step.get("blocks_omitted"):
+        lines.append("_Input/Result 已省略 (超出卡片大小预算)_")
 
     if not lines:
         return None
@@ -388,6 +399,84 @@ def _format_elapsed(ms: float) -> str:
     return f"{seconds:.1f}s" if seconds < 60 else f"{int(seconds // 60)}m {int(seconds % 60)}s"
 
 
+# ---- 过程外层统一面板 ----
+
+def _tool_steps(seg: Segment, all_tool_steps: list[ToolDisplayStep]) -> list[ToolDisplayStep]:
+    end = seg.tool_end_offset if seg.tool_end_offset else len(all_tool_steps)
+    return all_tool_steps[seg.tool_offset:end]
+
+
+def _split_process_and_final(
+    segments: list[Segment], all_tool_steps: list[ToolDisplayStep], *, show_tool_use: bool = True,
+) -> tuple[list[Segment], list[Segment]]:
+    """拆成（过程段, 最终回答段）.
+
+    最终回答 = 最后一个**会渲染**的工具段之后的回答段；思考段无论何时到达都算过程。
+    同一次模型调用里思考必然先于正文，只有工具调用才开启下一轮，所以分界只看工具：
+    思考经插件 hook 后台队列转发，可能整段晚于正文到达，不能拿它当分界。
+    被隐藏（show_tool_use=False）或步骤为空的工具段不作分界。
+    """
+    last_tool = -1
+    for i, seg in enumerate(segments):
+        if seg.type == SegmentType.TOOL and show_tool_use and _tool_steps(seg, all_tool_steps):
+            last_tool = i
+    process = [s for i, s in enumerate(segments) if s.type != SegmentType.ANSWER or i < last_tool]
+    final = [s for i, s in enumerate(segments) if s.type == SegmentType.ANSWER and i > last_tool]
+    return process, final
+
+
+def _answer_elements(text: str, body_text_size: str) -> list[dict]:
+    content = _downgrade_tables(optimize_markdown_style(text))
+    return [{"tag": "markdown", "content": chunk, "text_size": body_text_size} for chunk in _split_long_text(content)]
+
+
+def _process_title(
+    reasoning_count: int, tool_count: int, failed_count: int, elapsed_ms: float = 0, *, running: bool = False,
+) -> str:
+    """外层面板标题 `💭 N · 🔧 M · ❌ K · 耗时`（生成中末尾加 ⏳），缺数据的字段省略."""
+    parts = []
+    if reasoning_count:
+        parts.append(f"💭 {reasoning_count}")
+    if tool_count:
+        parts.append(f"🔧 {tool_count}")
+    if failed_count:
+        parts.append(f"❌ {failed_count}")
+    if running:
+        # 生成中：⏳ 后跟按整秒跳动的耗时，避免每次刷新都因小数位变化而重发标题
+        seconds = int(elapsed_ms // 1000)
+        if elapsed_ms > 0:
+            parts.append(f"⏳ {seconds}s" if seconds < 60 else f"⏳ {seconds // 60}m {seconds % 60}s")
+        else:
+            parts.append("⏳")
+    elif elapsed_ms > 0:
+        parts.append(_format_elapsed(elapsed_ms))
+    return " · ".join(parts)
+
+
+def _process_title_el(text: str) -> dict:
+    return {
+        "tag": "plain_text",
+        "content": text,
+        "i18n_content": _i18n(text, text),
+        "text_color": "grey",
+        "text_size": "notation",
+    }
+
+
+def _build_process_panel(
+    children: list[dict],
+    *,
+    reasoning_count: int,
+    tool_count: int,
+    failed_count: int,
+    elapsed_ms: float,
+    expanded: bool,
+) -> dict:
+    """完成态外层面板."""
+    title = _process_title(reasoning_count, tool_count, failed_count, elapsed_ms)
+    return _collapsible_panel(expanded=expanded, title_el=_process_title_el(title), elements=children)
+
+
 def build_streaming_card_v2(
     *,
     header_enabled: bool = False,
@@ -436,30 +525,54 @@ def build_complete_card(
     show_tool_use: bool = True,
     width_mode: str = "default",
 ) -> dict[str, Any]:
-    """完成态流式卡片 — 按 segments 顺序渲染."""
+    """完成态流式卡片 — 按 segments 顺序渲染.
+
+    最终回答以外的过程（思考、工具、过渡文字）按时间顺序收进一个外层折叠面板，
+    面板内各项仍可单独折叠；没有过程时与上游一致平铺。
+    """
     elements: list[dict] = []
     has_answer = False
+    process, final = _split_process_and_final(segments, all_tool_steps, show_tool_use=show_tool_use)
 
-    for seg in segments:
+    children: list[dict] = []
+    reasoning_count = tool_count = failed_count = 0
+    for seg in process:
         if seg.type == SegmentType.REASONING:
             if seg.text:
-                elements.append(_build_reasoning_panel(
+                reasoning_count += 1
+                children.append(_build_reasoning_panel(
                     seg.text, seg.elapsed_ms, expanded=panel_expanded,
                     element_id=None, text_element_id=None,
                 ))
         elif seg.type == SegmentType.TOOL:
             if not show_tool_use:
                 continue
-            start = seg.tool_offset
-            end = seg.tool_end_offset if seg.tool_end_offset else len(all_tool_steps)
-            steps = all_tool_steps[start:end]
+            steps = _tool_steps(seg, all_tool_steps)
             if steps:
-                elements.append(_build_tool_panel(steps, expanded=panel_expanded, element_id=None))
+                tool_count += len(steps)
+                failed_count += sum(1 for s in steps if s.get("status") == "error")
+                children.append(_build_tool_panel(steps, expanded=panel_expanded, element_id=None))
         elif seg.type == SegmentType.ANSWER and seg.text:
+            children.extend(_answer_elements(seg.text, body_text_size))
+
+    if reasoning_count or tool_count:
+        duration = (footer_data or {}).get("duration", 0)
+        elapsed_ms = duration * 1000 if isinstance(duration, (int, float)) and duration > 0 else 0
+        elements.append(_build_process_panel(
+            children, reasoning_count=reasoning_count, tool_count=tool_count,
+            failed_count=failed_count, elapsed_ms=elapsed_ms, expanded=panel_expanded,
+        ))
+        # 没有最终回答时（拆卡封存、审批中）不写 "Done."，状态由页脚表达
+        has_answer = True
+    else:
+        # 只有过渡文字而没有可展示的思考/工具（如工具被隐藏）：保持平铺
+        elements.extend(children)
+        has_answer = bool(children)
+
+    for seg in final:
+        if seg.text:
             has_answer = True
-            content = _downgrade_tables(optimize_markdown_style(seg.text))
-            for chunk in _split_long_text(content):
-                elements.append({"tag": "markdown", "content": chunk, "text_size": body_text_size})
+            elements.extend(_answer_elements(seg.text, body_text_size))
 
     if not has_answer:
         elements.append({"tag": "markdown", "content": _T["done"][0], "text_size": body_text_size})

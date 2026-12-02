@@ -34,6 +34,8 @@ class ToolDisplayStep(TypedDict):
     elapsed_ms: float
     result_block: ToolBlock | None
     error_block: ToolBlock | None
+    input_block: ToolBlock | None  # 工具输入参数
+    blocks_omitted: bool  # 超出字节预算，Input/Result 已省略
 
 
 @dataclass
@@ -45,6 +47,7 @@ class ToolStep:
     error: str = ""
     result_block: ToolBlock | None = None
     error_block: ToolBlock | None = None
+    input_block: ToolBlock | None = None  # 工具输入参数
     started_at: float = 0.0
     elapsed_ms: float = 0.0
 
@@ -56,7 +59,8 @@ class ToolSession:
 
 _SENSITIVE_NAME_RE = re.compile(
     r"token|secret|password|api[_-]?key|authorization|cookie|credential"
-    r"|bearer|session[_-]?id|client[_-]?secret|access[_-]?key",
+    r"|bearer|session[_-]?id|client[_-]?secret|access[_-]?key"
+    r"|\bak\b|\bsk\b|passwd|\bpwd\b",  # --ak/--sk、passwd/pwd
     re.IGNORECASE,
 )
 
@@ -236,6 +240,48 @@ def _fenced_block(language: str, content: str) -> ToolBlock:
     return {"language": language, "content": content, "fenced": f"{fence}{language}\n{content}\n{fence}"}
 
 
+# 一个回合内 Input/Result 块内容的 UTF-8 字节总预算。飞书卡片 JSON 上限 30KB，
+# 还要留给正文、思考、面板结构；按工具数公平分配后截断（见 build_display_steps）。Error 块不计入。
+TOOL_BLOCK_BYTES_BUDGET = 9000
+
+
+_TRUNC_MARK = "\n… (已截断以适应卡片大小)"
+_MIN_BLOCK_BYTES = 32  # 份额小于这个字节数的块直接省略
+
+
+def _block_bytes(block: ToolBlock | None) -> int:
+    return len(block["content"].encode()) if block else 0
+
+
+def _fair_shares(costs: list[int], budget: int) -> list[int]:
+    """最大最小公平分配：需求不超过平均份额的拿满，余量平分给其余项."""
+    shares = [0] * len(costs)
+    remaining = budget
+    pending = sorted(range(len(costs)), key=lambda i: costs[i])
+    while pending:
+        fair = remaining // len(pending)
+        first = pending[0]
+        if costs[first] > fair:
+            for i in pending:
+                shares[i] = fair
+            break
+        shares[first] = costs[first]
+        remaining -= costs[first]
+        pending.pop(0)
+    return shares
+
+
+def _shrink_block(block: ToolBlock | None, limit: int) -> ToolBlock | None:
+    """把块内容按 UTF-8 字节截到 limit 以内并注明已截断；放不下最小内容时返回 None."""
+    if block is None or _block_bytes(block) <= limit:
+        return block
+    room = limit - len(_TRUNC_MARK.encode())
+    if room < _MIN_BLOCK_BYTES:
+        return None
+    content = block["content"].encode()[:room].decode("utf-8", "ignore") + _TRUNC_MARK
+    return _fenced_block(block["language"], content)
+
+
 class ToolUseTracker:
     """追踪当前消息中的工具调用步骤.
 
@@ -246,12 +292,17 @@ class ToolUseTracker:
         self._session: ToolSession | None = None
         self._max_steps = max_steps
 
-    def record_start(self, name: str, detail: str = "") -> ToolStep | None:
+    def record_start(self, name: str, detail: str = "", input_text: str = "") -> ToolStep | None:
         if self._session is None:
             self._session = ToolSession()
         if len(self._session.steps) >= self._max_steps:
             return None
-        step = ToolStep(name=name, status=ToolStatus.RUNNING, detail=detail, started_at=time.time())
+        desc = _resolve_tool_descriptor(name)
+        sanitizer = desc.get("sanitizer") if desc else None
+        step = ToolStep(
+            name=name, status=ToolStatus.RUNNING, detail=detail, started_at=time.time(),
+            input_block=_build_display_block(input_text, "json", sanitizer=sanitizer) if input_text else None,
+        )
         self._session.steps.append(step)
         return step
 
@@ -290,7 +341,17 @@ class ToolUseTracker:
         if self._session is None:
             return []
         steps: list[ToolDisplayStep] = []
+        # Input/Result 预算按工具数公平分配（每个工具都显示一部分），再在 Input 与 Result 间分配
+        pairs = []
         for s in self._session.steps:
+            no_result = (_resolve_tool_descriptor(s.name) or {}).get("no_result")
+            pairs.append((s.input_block, None if no_result else s.result_block))
+        shares = _fair_shares([_block_bytes(i) + _block_bytes(r) for i, r in pairs], TOOL_BLOCK_BYTES_BUDGET)
+        for s, (input_full, result_full), share in zip(self._session.steps, pairs, shares, strict=True):
+            input_share, result_share = _fair_shares([_block_bytes(input_full), _block_bytes(result_full)], share)
+            input_block = _shrink_block(input_full, input_share)
+            result_block = _shrink_block(result_full, result_share)
+            omitted = bool(input_full or result_full) and not (input_block or result_block)
             desc = _resolve_tool_descriptor(s.name)
             base_title = desc["title"] if desc else _humanize_tool_name(s.name)
             if s.elapsed_ms > 0:
@@ -307,8 +368,10 @@ class ToolUseTracker:
                     "error": s.error,
                     "icon": desc["icon"] if desc else "setting-inter_outlined",
                     "elapsed_ms": s.elapsed_ms,
-                    "result_block": None if (desc and desc.get("no_result")) else s.result_block,
+                    "result_block": result_block,
                     "error_block": s.error_block,
+                    "input_block": input_block,
+                    "blocks_omitted": omitted,
                 }
             )
         return steps
