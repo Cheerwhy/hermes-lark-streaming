@@ -32,6 +32,7 @@ from lark_oapi.api.im.v1 import (
     CreateImageRequestBody,
     CreateMessageRequest,
     CreateMessageRequestBody,
+    ListMessageRequest,
     PatchMessageRequest,
     PatchMessageRequestBody,
     ReplyMessageRequest,
@@ -171,15 +172,51 @@ class FeishuClient:
         )
         await self._checked_call("update_card_message", lambda: self._client.im.v1.message.apatch(request))
 
+    async def last_message_in_thread(self, thread_id: str) -> str | None:
+        """取话题内最后一条真实消息 ID（``om_``），用于把卡片回复锚定在话题里.
+
+        飞书回复接口只接受 ``open_message_id``（``om_``），不接受话题 ID（``omt_``）；
+        ``im.v1.message.create`` 的 ``receive_id_type`` 同样不接受 ``thread_id``。
+        因此话题场景要先用 ``container_id_type="thread"`` 列一条消息拿到真实 ID。
+        """
+        if not thread_id or self._client is None:
+            return None
+        try:
+            request = (
+                ListMessageRequest.builder()
+                .container_id_type("thread")
+                .container_id(thread_id)
+                .page_size(1)
+                .build()
+            )
+            resp = await self._checked_call(
+                "last_message_in_thread",
+                lambda: self._client.im.v1.message.alist(request),
+            )
+        except Exception:  # noqa: BLE001 - 取不到就退回普通发送
+            _logger.debug("last_message_in_thread failed for %s", thread_id, exc_info=True)
+            return None
+        items = getattr(getattr(resp, "data", None), "items", None) or []
+        if items and getattr(items[0], "message_id", None):
+            return str(items[0].message_id)
+        return None
+
     async def send_card_to_chat(
         self,
         chat_id: str,
         card: dict[str, Any],
         *,
         reply_to_message_id: str | None = None,
+        thread_id: str | None = None,
     ) -> str:
-        """向指定聊天发送卡片，可通过消息 ID 定位回复，返回 message_id."""
+        """向指定聊天发送卡片，可通过消息 ID 定位回复，返回 message_id.
+
+        ``thread_id`` 是话题 ID（``omt_``），只用于把回复投进话题
+        （``reply_in_thread``），绝不能当消息 ID 或 ``receive_id`` 使用。
+        """
         request_uuid = uuid.uuid4().hex
+        if not reply_to_message_id and thread_id:
+            reply_to_message_id = await self.last_message_in_thread(thread_id)
         if reply_to_message_id:
             request = (
                 ReplyMessageRequest.builder()
@@ -188,6 +225,7 @@ class FeishuClient:
                     ReplyMessageRequestBody.builder()
                     .msg_type("interactive")
                     .content(self._dumps(card))
+                    .reply_in_thread(bool(thread_id))
                     .uuid(request_uuid)
                     .build()
                 )

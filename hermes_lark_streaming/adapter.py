@@ -114,7 +114,10 @@ class FeishuStreamingAdapter(builtin.FeishuAdapter):
         # 后台通知按明确目标独立投递，不合并进前台活跃卡片
         if not content.strip():
             return await super().send(chat_id, content, reply_to=reply_to, metadata=metadata)
-        anchor = reply_to or md.get("reply_to_message_id") or md.get("thread_id")
+        # 话题（topic）场景：thread_id 是 omt_ 话题 ID，既不能当 open_message_id，
+        # 也不能当 receive_id；只交给 send_card_to_chat 做 reply_in_thread 路由。
+        thread_id = md.get("thread_id")
+        anchor = reply_to or md.get("reply_to_message_id")
         try:
             card = build_static_card(content)
             assert self.cards._client is not None
@@ -122,6 +125,7 @@ class FeishuStreamingAdapter(builtin.FeishuAdapter):
                 chat_id,
                 card,
                 reply_to_message_id=anchor,
+                thread_id=thread_id,
             )
             self._static_cards[message_id] = None
             while len(self._static_cards) > 512:
