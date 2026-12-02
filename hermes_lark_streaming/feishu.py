@@ -59,6 +59,11 @@ CARDKIT_TRANSIENT_ERROR_CODES = frozenset(
 _TRANSIENT_RETRY_DELAYS_SEC = (0.15, 0.5, 1.0)
 
 
+def is_topic_id(value: str | None) -> bool:
+    """``omt_`` 是话题 ID，不是消息 ID，不能用作 reply 的 message_id。"""
+    return bool(value) and str(value).startswith("omt_")
+
+
 def _sanitize_message(msg: str) -> str:
     """从错误消息中移除 token 和 secret."""
     msg = re.sub(r'(tenant_access_token["\s:=]+)([A-Za-z0-9_-]{10,})', r"\1***", msg)
@@ -175,9 +180,8 @@ class FeishuClient:
     async def last_message_in_thread(self, thread_id: str) -> str | None:
         """取话题内最后一条真实消息 ID（``om_``），用于把卡片回复锚定在话题里.
 
-        飞书回复接口只接受 ``open_message_id``（``om_``），不接受话题 ID（``omt_``）；
-        ``im.v1.message.create`` 的 ``receive_id_type`` 同样不接受 ``thread_id``。
-        因此话题场景要先用 ``container_id_type="thread"`` 列一条消息拿到真实 ID。
+        飞书 create 接口的 ``receive_id_type`` 不接受 ``thread_id``，回复接口也不接受
+        ``omt_`` 话题 ID，只能先拿到话题内某条消息的真实 ID 再 ``reply_in_thread``。
         """
         if not thread_id or self._client is None:
             return None
@@ -193,7 +197,7 @@ class FeishuClient:
                 "last_message_in_thread",
                 lambda: self._client.im.v1.message.alist(request),
             )
-        except Exception:  # noqa: BLE001 - 取不到就退回普通发送
+        except Exception:  # noqa: BLE001 - 调用方会将无锚点视为投递失败
             _logger.debug("last_message_in_thread failed for %s", thread_id, exc_info=True)
             return None
         items = getattr(getattr(resp, "data", None), "items", None) or []
@@ -211,12 +215,18 @@ class FeishuClient:
     ) -> str:
         """向指定聊天发送卡片，可通过消息 ID 定位回复，返回 message_id.
 
-        ``thread_id`` 是话题 ID（``omt_``），只用于把回复投进话题
-        （``reply_in_thread``），绝不能当消息 ID 或 ``receive_id`` 使用。
+        话题（topic）场景：``thread_id`` 或 ``reply_to_message_id`` 为 ``omt_`` 话题 ID 时，
+        绝不能当 ``open_message_id`` 用，也不能当 ``receive_id``（飞书 create 接口不接受 ``thread_id``）。
+        做法：没有真实 ``om_`` 锚点时先取该话题内最后一条消息 ID，再用 ``reply_in_thread`` 回复。
+        话题无法定位时直接抛错，绝不退回主聊天发送。
         """
         request_uuid = uuid.uuid4().hex
-        if not reply_to_message_id and thread_id:
-            reply_to_message_id = await self.last_message_in_thread(thread_id)
+        topic_id = thread_id or (reply_to_message_id if is_topic_id(reply_to_message_id) else None)
+        if topic_id:
+            if not reply_to_message_id or is_topic_id(reply_to_message_id):
+                reply_to_message_id = await self.last_message_in_thread(topic_id)
+                if not reply_to_message_id:
+                    raise FeishuAPIError(f"send_card_to_chat: cannot locate message in topic {topic_id}")
         if reply_to_message_id:
             request = (
                 ReplyMessageRequest.builder()
@@ -225,7 +235,7 @@ class FeishuClient:
                     ReplyMessageRequestBody.builder()
                     .msg_type("interactive")
                     .content(self._dumps(card))
-                    .reply_in_thread(bool(thread_id))
+                    .reply_in_thread(bool(topic_id))
                     .uuid(request_uuid)
                     .build()
                 )
@@ -257,8 +267,11 @@ class FeishuClient:
             return str(resp.data.message_id)
         raise FeishuAPIError("send_card_to_chat: response missing message_id")
 
-    async def reply_card_by_id(self, message_id: str, card_id: str) -> str:
-        """通过 card_id 回复 CardKit 卡片消息，返回 message_id."""
+    async def reply_card_by_id(self, message_id: str, card_id: str, *, reply_in_thread: bool = False) -> str:
+        """通过 card_id 回复 CardKit 卡片消息，返回 message_id.
+
+        ``reply_in_thread`` 为真时卡片落在 ``message_id`` 所在的话题内。
+        """
         request_uuid = uuid.uuid4().hex
         request = (
             ReplyMessageRequest.builder()
@@ -267,6 +280,7 @@ class FeishuClient:
                 ReplyMessageRequestBody.builder()
                 .msg_type("interactive")
                 .content(self._dumps({"type": "card", "data": {"card_id": card_id}}))
+                .reply_in_thread(reply_in_thread)
                 .uuid(request_uuid)
                 .build()
             )

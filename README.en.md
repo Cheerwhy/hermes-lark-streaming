@@ -69,7 +69,9 @@ All keys below are relative to `platforms.feishu.extra.card`. Unset values use t
 | --- | --- | --- |
 | `enabled` | `true` | Enable native streaming cards; `false` disables streaming integration, not the entire plugin |
 | `width_mode` | `default` | `default`, `compact` or `fill`; invalid values fall back to `default` |
-| `panel_expanded` | `false` | Keep reasoning and tool panels expanded after completion; otherwise collapse them |
+| `panel_expanded` | `false` | Default expansion of process panels during streaming and after completion |
+| `show_reasoning` | Inherit host display setting, ultimately `false` | Show card reasoning without disabling answer deltas |
+| `tool_result_chars` | `500` | Per-tool preview limit, clamped to 0–4000; 0 hides Input/Result previews; an overall card budget also applies |
 | `header.enabled` | `false` | Show the status header |
 | `body.text_size` | `normal_v2` | Answer Markdown font size; use a CardKit-supported size token |
 | `footer.enabled` | `true` | Show the final footer |
@@ -118,12 +120,12 @@ A flat array such as `[status, elapsed]` creates one row. An empty array restore
 
 | Configuration path | Default | Effect |
 | --- | --- | --- |
-| `display.platforms.feishu.show_tool_use` | `true` | Show tool names, short arguments, status and duration; omit full successful results |
-| `display.platforms.feishu.show_reasoning` | `false` | Show reasoning provided by the model; also enable the event switch below |
+| `display.platforms.feishu.show_tool_use` | `true` | Show tool panels including redacted, truncated Input/Result previews |
+| `display.platforms.feishu.show_reasoning` | `false` | Keep `false`: Hermes 0.23.5 disables answer streaming when this host setting is enabled |
 | `plugins.stream_reasoning_deltas` | `false` | Allow Hermes to send streaming reasoning events to plugins |
 | `display.platforms.feishu.tool_progress` | Set by Hermes | Set to `'off'` to avoid duplicating the plugin's tool panel with host progress text |
 
-For `show_tool_use` and `show_reasoning`, precedence is Feishu-specific setting → the same key under global `display` → the default above. To display reasoning:
+For `show_tool_use`, precedence is Feishu-specific setting → global `display` → default. Card reasoning first reads `platforms.feishu.extra.card.show_reasoning`, falling back to host display settings only when absent. To show card reasoning while retaining answer streaming:
 
 ```yaml
 plugins:
@@ -131,10 +133,18 @@ plugins:
 display:
   platforms:
     feishu:
-      show_reasoning: true
+      show_reasoning: false
+platforms:
+  feishu:
+    extra:
+      card:
+        show_reasoning: true
+        panel_expanded: false
 ```
 
-Display switches do not restrict tool permissions or make a model provide reasoning it does not emit.
+Display switches do not restrict tool permissions or make a model provide reasoning it does not emit. Upgrades do not migrate these reasoning settings automatically; set them separately for each profile.
+
+Topic delivery preserves `thread_id`: when no message anchor is available, query a real message in the topic and reply with `reply_in_thread`. Lookup failure returns delivery failure rather than silently posting to the main chat. Streaming placeholders, splits and retries share this topic route.
 
 ### Applying changes and channel settings
 

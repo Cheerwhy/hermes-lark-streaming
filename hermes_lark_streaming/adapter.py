@@ -16,7 +16,7 @@ from plugins.platforms.feishu import adapter as builtin
 from .cardkit.builder import build_static_card
 from .config import DEFAULT_DOMAIN, LARK_DOMAIN, Config, hermes_home
 from .controller import StreamCardController
-from .feishu import FeishuClient, FeishuClientConfig
+from .feishu import FeishuClient, FeishuClientConfig, is_topic_id
 
 _logger = logging.getLogger(__name__)
 ACTIVE: weakref.WeakSet[Any] = weakref.WeakSet()
@@ -64,6 +64,14 @@ class FeishuStreamingAdapter(builtin.FeishuAdapter):
     def supports_native_streaming(self, chat_type: str | None = None, metadata: dict | None = None) -> bool:
         return bool(self.cards._cfg.enabled)
 
+    def _frame_thread_id(self, kwargs: dict[str, Any]) -> str | None:
+        """取流式帧的话题 ID：会话变量优先，次取 metadata."""
+        thread_id = get_session_env("HERMES_SESSION_THREAD_ID") or None
+        if not thread_id and "metadata" in kwargs:
+            md = kwargs["metadata"]
+            thread_id = md.get("thread_id") if isinstance(md, dict) else None
+        return thread_id or None
+
     async def send_stream_frame(
         self,
         text: str,
@@ -82,6 +90,9 @@ class FeishuStreamingAdapter(builtin.FeishuAdapter):
             text = text[:-len(self._stream_cursor)]
         source_id = get_session_env("HERMES_SESSION_MESSAGE_ID") or reply_to or turn_id
         anchor = self._card_routes.get((chat_id, source_id), reply_to)
+        # 宿主 send_stream_frame 不传 thread_id 参数：会话变量 HERMES_SESSION_THREAD_ID 优先，
+        # 其次是 kwargs 中的 metadata.thread_id（与宿主 metadata 契约一致）
+        thread_id = self._frame_thread_id(kwargs)
         try:
             return await self.cards.frame(
                 turn_id,
@@ -91,6 +102,7 @@ class FeishuStreamingAdapter(builtin.FeishuAdapter):
                 source_id=source_id,
                 finalize=finalize,
                 session_key=get_session_env("HERMES_SESSION_KEY"),
+                thread_id=thread_id,
             )
         except Exception:
             _logger.exception("Native card frame failed; returning delivery failure to Hermes")
@@ -114,8 +126,8 @@ class FeishuStreamingAdapter(builtin.FeishuAdapter):
         # 后台通知按明确目标独立投递，不合并进前台活跃卡片
         if not content.strip():
             return await super().send(chat_id, content, reply_to=reply_to, metadata=metadata)
-        # 话题（topic）场景：thread_id 是 omt_ 话题 ID，既不能当 open_message_id，
-        # 也不能当 receive_id；只交给 send_card_to_chat 做 reply_in_thread 路由。
+        # 话题（topic）场景：thread_id 是 omt_ 话题 ID，不能当 open_message_id 传；
+        # 交给 send_card_to_chat 查询真实消息锚点，再通过 reply_in_thread 回复。
         thread_id = md.get("thread_id")
         anchor = reply_to or md.get("reply_to_message_id")
         try:
@@ -132,8 +144,17 @@ class FeishuStreamingAdapter(builtin.FeishuAdapter):
                 self._static_cards.popitem(last=False)
             return SendResult(success=True, message_id=message_id)
         except Exception:
+            if thread_id or is_topic_id(anchor):
+                _logger.warning("Topic card delivery failed; refusing main-chat fallback", exc_info=True)
+                return SendResult(success=False, error="Topic card delivery failed")
             _logger.warning("Static card failed; using built-in reply", exc_info=True)
-            return await super().send(chat_id, content, reply_to=reply_to, metadata=metadata)
+            # 回退时 omt_ 话题 ID 不能再当 message_id 传给内置发送器
+            fallback_md = dict(md)
+            if is_topic_id(reply_to):
+                reply_to = None
+            if is_topic_id(fallback_md.get("reply_to_message_id")):
+                fallback_md.pop("reply_to_message_id", None)
+            return await super().send(chat_id, content, reply_to=reply_to, metadata=fallback_md)
 
     async def edit_message(
         self,

@@ -59,6 +59,7 @@ class CardSession:
         "split_disabled",
         "split_index",
         "state",
+        "thread_id",
         "tool_use",
     )
 
@@ -70,6 +71,8 @@ class CardSession:
     ) -> None:
         self.message_id = message_id
         self.anchor_id: str | None = None
+        # 话题（omt_）ID；有值时所有卡片必须锚定在该话题内，不能退回主聊天
+        self.thread_id: str | None = None
         self.chat_id = chat_id
         self.session_key: str | None = None
         self.state = SessionState.IDLE

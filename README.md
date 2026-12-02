@@ -71,7 +71,9 @@ display:
 | --- | --- | --- |
 | `enabled` | `true` | 启用原生流式卡片；`false` 仅关闭流式接管，停用整个插件见下文 |
 | `width_mode` | `default` | 卡片宽度：`default`、`compact`、`fill`；无效值回退为 `default` |
-| `panel_expanded` | `false` | 完成后保持思考、工具面板展开；`false` 表示完成后折叠 |
+| `panel_expanded` | `false` | 生成中与完成态的过程面板默认折叠；`true` 表示默认展开 |
+| `show_reasoning` | 继承宿主显示设置，最终回退 `false` | 只控制卡片思考面板，不关闭正文流式 |
+| `tool_result_chars` | `500` | 每项工具预览字数，范围 0–4000；0 不展示 Input/Result 预览，总展示量另受卡片预算限制 |
 | `header.enabled` | `false` | 显示顶部状态标题 |
 | `body.text_size` | `normal_v2` | 正文 Markdown 字号，使用 CardKit 支持的字号标记 |
 | `footer.enabled` | `true` | 显示完成态页脚 |
@@ -120,12 +122,12 @@ footer:
 
 | 配置路径 | 默认值 | 作用 |
 | --- | --- | --- |
-| `display.platforms.feishu.show_tool_use` | `true` | 显示卡片工具面板：名称、简短参数、状态和耗时；不展示完整成功结果 |
-| `display.platforms.feishu.show_reasoning` | `false` | 显示模型提供的思考内容，还需开启下方事件开关 |
+| `display.platforms.feishu.show_tool_use` | `true` | 显示卡片工具面板及脱敏、截断后的 Input/Result 预览 |
+| `display.platforms.feishu.show_reasoning` | `false` | 保持 `false`；Hermes 0.23.5 中设为 `true` 会关闭正文流式并由宿主拼接思考 |
 | `plugins.stream_reasoning_deltas` | `false` | 允许 Hermes 向插件提供流式思考事件 |
 | `display.platforms.feishu.tool_progress` | Hermes 决定 | 建议设为 `'off'`，避免宿主工具进度文本与卡片工具面板重复 |
 
-`show_tool_use`、`show_reasoning` 的读取顺序为飞书专属设置 → `display` 下的同名全局设置 → 表中默认值。例如展示思考：
+`show_tool_use` 的读取顺序为飞书专属设置 → `display` 全局设置 → 默认值。卡片思考优先读取 `platforms.feishu.extra.card.show_reasoning`，未设置才继承宿主显示设置。启用卡片思考且保留正文流式：
 
 ```yaml
 plugins:
@@ -133,10 +135,18 @@ plugins:
 display:
   platforms:
     feishu:
-      show_reasoning: true
+      show_reasoning: false
+platforms:
+  feishu:
+    extra:
+      card:
+        show_reasoning: true
+        panel_expanded: false
 ```
 
-展示开关不限制工具权限，也不会让模型产生原本未提供的思考内容。
+展示开关不限制工具权限，也不会让模型产生原本未提供的思考内容。升级不会自动迁移这两个思考开关；每个 profile 都需分别设置。
+
+话题发送保留 `thread_id`：没有消息锚点时先查询话题内真实消息，再用 `reply_in_thread` 回复。查询失败时返回投递失败，不静默改发私聊主聊天。流式占位、拆卡和重试使用同一话题路由。
 
 ### 生效与渠道设置
 

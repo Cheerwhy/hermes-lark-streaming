@@ -118,6 +118,7 @@ class StreamCardController(StreamingController):
         source_id: str,
         finalize: bool = False,
         session_key: str = "",
+        thread_id: str | None = None,
     ) -> bool:
         """消费累计正文；只有成功落地才向宿主确认投递."""
         if key in self._finished:
@@ -130,6 +131,7 @@ class StreamCardController(StreamingController):
             session = CardSession(source_id, chat_id, asyncio.get_running_loop())
             session.session_key = session_key
             session.anchor_id = reply_to
+            session.thread_id = thread_id or None
             turn = self.turns[key] = Turn(session, source_id)
         async with turn.lock:
             if turn.closing:

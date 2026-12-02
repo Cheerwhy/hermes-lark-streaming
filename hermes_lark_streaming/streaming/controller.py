@@ -21,6 +21,7 @@ from ..feishu import (
     CARDKIT_SEQUENCE_CONFLICT,
     CARDKIT_STREAMING_CLOSED,
     FeishuAPIError,
+    is_topic_id,
 )
 from .diagnostics import compact_ids, extract_missing_element_id, segment_state_for_log, summarize_actions
 from .flush import CARDKIT_MS
@@ -141,6 +142,9 @@ class StreamingController:
                 try:
                     card_msg_id = await self._send_card_reference(session, card_id)
                 except FeishuAPIError:
+                    # 话题内绝不能退回主聊天：失败即由外层 mark_failed 交还宿主
+                    if session.thread_id or is_topic_id(session.anchor_id):
+                        raise
                     card_msg_id = await self._client.send_card_to_chat(
                         chat_id=session.chat_id, card={"type": "card", "data": {"card_id": card_id}},
                     )
@@ -630,11 +634,21 @@ class StreamingController:
             )
 
     async def _send_card_reference(self, session: CardSession, card_id: str) -> str:
+        """把卡片挂到锚点消息上；话题内没有 om_ 锚点时交给 send_card_to_chat 定位话题。
+
+        ``omt_`` 话题 ID 不能当 message_id 用，只能作为 thread_id 传下去。
+        """
         assert self._client is not None
-        if session.anchor_id:
-            return await self._client.reply_card_by_id(session.anchor_id, card_id)
+        anchor = session.anchor_id if session.anchor_id and not is_topic_id(session.anchor_id) else None
+        if anchor:
+            if session.thread_id:
+                return await self._client.reply_card_by_id(anchor, card_id, reply_in_thread=True)
+            return await self._client.reply_card_by_id(anchor, card_id)
+        topic = session.thread_id or (session.anchor_id if is_topic_id(session.anchor_id) else None)
         return await self._client.send_card_to_chat(
-            chat_id=session.chat_id, card={"type": "card", "data": {"card_id": card_id}},
+            chat_id=session.chat_id,
+            card={"type": "card", "data": {"card_id": card_id}},
+            thread_id=topic,
         )
 
     async def _create_streaming_card(self, session: CardSession) -> tuple[str, str] | None:
