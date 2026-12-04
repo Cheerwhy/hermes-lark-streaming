@@ -48,12 +48,18 @@ class CardSession:
         "guard",
         "image_resolver",
         "message_id",
+        "process_panel_created",
+        "process_panel_pending",
+        "process_panel_ticker",
+        "process_panel_title",
+        "process_panel_title_pending",
         "segment_state",
         "sequence",
         "session_key",
         "split_disabled",
         "split_index",
         "state",
+        "thread_id",
         "tool_use",
     )
 
@@ -65,6 +71,8 @@ class CardSession:
     ) -> None:
         self.message_id = message_id
         self.anchor_id: str | None = None
+        # 话题（omt_）ID；有值时所有卡片必须锚定在该话题内，不能退回主聊天
+        self.thread_id: str | None = None
         self.chat_id = chat_id
         self.session_key: str | None = None
         self.state = SessionState.IDLE
@@ -87,6 +95,23 @@ class CardSession:
         self.element_count: int = 0
         self.split_disabled = False
         self.split_index: int = 0
+        # 当前卡上的外层过程面板状态
+        self.process_panel_created = False
+        self.process_panel_pending = False  # 本次 batch 里正在创建
+        self.process_panel_title = ""  # 已成功发送的标题
+        self.process_panel_title_pending: str | None = None
+        self.process_panel_ticker: asyncio.Task[None] | None = None
+
+    def stop_process_ticker(self) -> None:
+        if self.process_panel_ticker is not None:
+            self.process_panel_ticker.cancel()
+            self.process_panel_ticker = None
+
+    def reset_process_panel(self) -> None:
+        self.process_panel_created = False
+        self.process_panel_pending = False
+        self.process_panel_title = ""
+        self.process_panel_title_pending = None
 
     @property
     def has_card(self) -> bool:

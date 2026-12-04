@@ -4,11 +4,12 @@ from __future__ import annotations
 
 import asyncio
 import logging
+import time
 import uuid
 from collections.abc import Awaitable, Callable
 from typing import TYPE_CHECKING, Any
 
-from ..cardkit.builder import build_complete_card, build_streaming_card_v2
+from ..cardkit.builder import _LOADING_ELEMENT_ID, _process_title, build_complete_card, build_streaming_card_v2
 from ..cardkit.markdown import (
     _downgrade_tables,
     optimize_markdown_style,
@@ -20,6 +21,7 @@ from ..feishu import (
     CARDKIT_SEQUENCE_CONFLICT,
     CARDKIT_STREAMING_CLOSED,
     FeishuAPIError,
+    is_topic_id,
 )
 from .diagnostics import compact_ids, extract_missing_element_id, segment_state_for_log, summarize_actions
 from .flush import CARDKIT_MS
@@ -27,12 +29,17 @@ from .image import ImageResolver
 from .segment_helper import (
     ELEMENT_THRESHOLD,
     FOOTER_RESERVE,
+    PROCESS_PANEL_ELEMENT_ID,
+    PROCESS_PANEL_OVERHEAD,
+    build_add_process_panel_action,
     build_add_segment_action,
+    build_process_panel_title_action,
     build_reasoning_finalized_action,
     build_tool_update_action,
     estimate_segment_elements,
     estimate_tool_elements,
     find_tool_split_offset,
+    segment_element,
     tool_segment_end,
 )
 from .segments import Segment, SegmentState, SegmentType
@@ -46,6 +53,9 @@ if TYPE_CHECKING:
     from .tooluse import ToolDisplayStep
 
 _logger = logging.getLogger("hermes_lark_streaming")
+
+# 生成中外层面板标题的耗时多久跳一次（无新事件时由心跳触发刷新）
+PROCESS_TITLE_TICK_S = 3.0
 
 
 async def _resolve_answer_images(
@@ -132,6 +142,9 @@ class StreamingController:
                 try:
                     card_msg_id = await self._send_card_reference(session, card_id)
                 except FeishuAPIError:
+                    # 话题内绝不能退回主聊天：失败即由外层 mark_failed 交还宿主
+                    if session.thread_id or is_topic_id(session.anchor_id):
+                        raise
                     card_msg_id = await self._client.send_card_to_chat(
                         chat_id=session.chat_id, card={"type": "card", "data": {"card_id": card_id}},
                     )
@@ -231,7 +244,14 @@ class StreamingController:
                 new_el_ids.add(seg.el_id)
                 new_el_estimates[seg.el_id] = estimated
                 new_el_total += estimated
-                actions.append(build_add_segment_action(seg, all_steps, text_size=self._cfg.body_text_size))
+                if seg.type in (SegmentType.REASONING, SegmentType.TOOL):
+                    if not (session.process_panel_created or session.process_panel_pending):
+                        new_el_total += PROCESS_PANEL_OVERHEAD
+                    actions.append(self._process_add_action(session, seg, all_steps))
+                else:
+                    actions.append(build_add_segment_action(
+                        seg, all_steps, text_size=self._cfg.body_text_size, panel_expanded=self._cfg.panel_expanded,
+                    ))
                 if (
                     seg.type == SegmentType.TOOL
                     and i + 1 < len(segments)
@@ -291,6 +311,13 @@ class StreamingController:
                 updated_tool_segs.append(seg)
                 new_el_estimates[seg.el_id] = estimate
                 new_el_total += estimate - seg.element_estimate
+
+        if session.process_panel_created or session.process_panel_pending:
+            title = self._process_panel_title(session, all_steps)
+            if title != session.process_panel_title:
+                if session.process_panel_created:
+                    actions.append(build_process_panel_title_action(title))
+                session.process_panel_title_pending = title
 
         if actions and not await self._do_batch_update(
             session, segments, actions, new_el_ids, new_el_estimates, updated_tool_segs,
@@ -373,10 +400,23 @@ class StreamingController:
             for seg in updated_tool_segs
         }
         try:
-            await self._cardkit_call(
-                session, self._client.cardkit_batch_update, session.card_id,
-                actions,
-            )
+            try:
+                await self._cardkit_call(
+                    session, self._client.cardkit_batch_update, session.card_id,
+                    actions,
+                )
+            except BaseException:
+                session.process_panel_pending = False
+                session.process_panel_title_pending = None
+                raise
+            if session.process_panel_pending:
+                session.process_panel_pending = False
+                session.process_panel_created = True
+                session.element_count += PROCESS_PANEL_OVERHEAD
+                self._ensure_process_ticker(session)
+            if session.process_panel_title_pending is not None:
+                session.process_panel_title = session.process_panel_title_pending
+                session.process_panel_title_pending = None
             for seg in segments:
                 if seg.el_id in new_el_ids:
                     seg.created = True
@@ -419,7 +459,18 @@ class StreamingController:
             )
             # 缺失元素（300313）时回滚 stale segment：本地 created=True 但卡片上不存在，
             # 下一轮 flush 会用 add_elements 重建该元素，避免反复 partial_update 死循环。
-            if missing_el_id:
+            if missing_el_id == PROCESS_PANEL_ELEMENT_ID and session.process_panel_created:
+                # 外层面板没了，其中的思考/工具也随之不存在：全部标记为未创建，下一轮连同面板重建
+                session.element_count -= PROCESS_PANEL_OVERHEAD
+                for seg in segments[session.split_index:]:
+                    if seg.created and seg.type in (SegmentType.REASONING, SegmentType.TOOL):
+                        seg.created = False
+                        seg.dirty = True
+                        session.element_count -= seg.element_estimate
+                session.element_count = max(session.element_count, 0)
+                session.reset_process_panel()
+                _logger.info("CardKit recovered missing process panel -> will re-add on next flush")
+            elif missing_el_id:
                 for seg in segments[session.split_index:]:
                     if seg.el_id == missing_el_id and seg.created:
                         seg.created = False
@@ -438,6 +489,59 @@ class StreamingController:
                 self._handle_flush_error(e)
             return False
         return True
+
+    def _process_add_action(
+        self, session: CardSession, seg: Segment, all_steps: list[ToolDisplayStep],
+    ) -> dict[str, Any]:
+        """思考/工具段追加进外层面板；面板还没有时连同首个子项一起创建."""
+        if session.process_panel_created or session.process_panel_pending:
+            return build_add_segment_action(
+                seg, all_steps, text_size=self._cfg.body_text_size,
+                panel_expanded=self._cfg.panel_expanded, into_panel=PROCESS_PANEL_ELEMENT_ID,
+            )
+        # 本卡已有正文时插到第一段正文前，保证面板在最上方；否则插到加载占位前
+        before = next(
+            (s.el_id for s in session.active_segments() if s.type == SegmentType.ANSWER and s.created),
+            _LOADING_ELEMENT_ID,
+        )
+        session.process_panel_pending = True
+        title = self._process_panel_title(session, all_steps)
+        session.process_panel_title_pending = title
+        child = segment_element(
+            seg, all_steps, text_size=self._cfg.body_text_size, panel_expanded=self._cfg.panel_expanded,
+        )
+        return build_add_process_panel_action(child, title=title, expanded=self._cfg.panel_expanded, before=before)
+
+    def _process_panel_title(self, session: CardSession, all_steps: list[ToolDisplayStep]) -> str:
+        reasoning = tools = failed = 0
+        for seg in session.active_segments():
+            if seg.type == SegmentType.REASONING:
+                reasoning += 1
+            elif seg.type == SegmentType.TOOL and self._cfg.show_tool_use:
+                steps = all_steps[seg.tool_offset:tool_segment_end(seg, all_steps)]
+                tools += len(steps)
+                failed += sum(1 for s in steps if s.get("status") == "error")
+        elapsed_ms = max(0.0, (time.time() - session.created_at) * 1000)
+        return _process_title(reasoning, tools, failed, elapsed_ms, running=True)
+
+    def _ensure_process_ticker(self, session: CardSession) -> None:
+        """外层面板存在且仍在生成时，定期触发刷新让标题耗时跳动."""
+        if session.process_panel_ticker is not None and not session.process_panel_ticker.done():
+            return
+
+        async def tick() -> None:
+            try:
+                while session.process_panel_created and not session.state.is_terminal:
+                    await asyncio.sleep(PROCESS_TITLE_TICK_S)
+                    if session.state.is_terminal:
+                        break
+                    self._schedule_flush(session)
+            except asyncio.CancelledError:
+                pass
+            finally:
+                session.process_panel_ticker = None
+
+        session.process_panel_ticker = asyncio.get_running_loop().create_task(tick())
 
     async def _maybe_rollover_tool_segment(
         self,
@@ -530,11 +634,21 @@ class StreamingController:
             )
 
     async def _send_card_reference(self, session: CardSession, card_id: str) -> str:
+        """把卡片挂到锚点消息上；话题内没有 om_ 锚点时交给 send_card_to_chat 定位话题。
+
+        ``omt_`` 话题 ID 不能当 message_id 用，只能作为 thread_id 传下去。
+        """
         assert self._client is not None
-        if session.anchor_id:
-            return await self._client.reply_card_by_id(session.anchor_id, card_id)
+        anchor = session.anchor_id if session.anchor_id and not is_topic_id(session.anchor_id) else None
+        if anchor:
+            if session.thread_id:
+                return await self._client.reply_card_by_id(anchor, card_id, reply_in_thread=True)
+            return await self._client.reply_card_by_id(anchor, card_id)
+        topic = session.thread_id or (session.anchor_id if is_topic_id(session.anchor_id) else None)
         return await self._client.send_card_to_chat(
-            chat_id=session.chat_id, card={"type": "card", "data": {"card_id": card_id}},
+            chat_id=session.chat_id,
+            card={"type": "card", "data": {"card_id": card_id}},
+            thread_id=topic,
         )
 
     async def _create_streaming_card(self, session: CardSession) -> tuple[str, str] | None:
@@ -594,6 +708,7 @@ class StreamingController:
         new_card_id, new_msg_id = new_card
         session.set_card(card_id=new_card_id, card_msg_id=new_msg_id)
         session.element_count = 1  # loading element
+        session.reset_process_panel()  # 新卡建自己的外层面板
         session.sequence = 1  # 新卡从 1 重新计数
         session.split_disabled = False
         session.split_index = split_idx

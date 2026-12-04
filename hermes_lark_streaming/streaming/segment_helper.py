@@ -8,7 +8,9 @@ from ..cardkit.builder import (
     _LOADING_ELEMENT_ID,
     _build_reasoning_panel,
     _build_tool_panel,
+    _collapsible_panel,
     _format_elapsed,
+    _process_title_el,
     _streaming_element,
 )
 from ..cardkit.i18n import _T, _i18n
@@ -17,6 +19,10 @@ from .tooluse import ToolDisplayStep
 
 ELEMENT_THRESHOLD = 180  # 飞书硬上限 200，预留 20 给 footer + 波动
 FOOTER_RESERVE = 2  # footer 元素预留（hr + markdown）
+
+# 生成过程中思考、工具都收进这个外层面板
+PROCESS_PANEL_ELEMENT_ID = "process_panel"
+PROCESS_PANEL_OVERHEAD = 3  # collapsible_panel + 标题 plain_text + standard_icon
 
 
 def estimate_segment_elements(seg: Segment, all_steps: list[ToolDisplayStep]) -> int:
@@ -44,10 +50,11 @@ def estimate_tool_elements(start: int, end: int, all_steps: list[ToolDisplayStep
     count = 3  # panel/header 基础元素
     for step in steps:
         count += 3  # title: div + standard_icon + lark_md
-        if step.get("detail"):
+        if step.get("detail") and not step.get("input_block"):
             count += 2  # detail: div + plain_text
-        if step.get("result_block") or step.get("error_block"):
-            count += 2  # output: div + lark_md
+        if (step.get("input_block") or step.get("result_block") or step.get("error_block")
+                or step.get("blocks_omitted")):
+            count += 2  # output: div + lark_md（Input 与 Result/Error 共用该 div）
     return count
 
 
@@ -71,31 +78,61 @@ def find_tool_split_offset(
 
 def build_add_segment_action(
     seg: Segment, all_steps: list[ToolDisplayStep], *, text_size: str = "normal_v2",
+    panel_expanded: bool = False,
+    into_panel: str | None = None,
 ) -> dict[str, Any]:
-    """构造新增 segment 元素的 batch action."""
+    """构造新增 segment 元素的 batch action.
+
+    思考、工具面板按 panel_expanded 决定初始展开（默认折叠，手动点开才展示）。
+    后续 partial_update 只更新 header/elements，不会把用户手动点开的面板收回。
+    into_panel：追加进该容器（外层过程面板）末尾，否则插到加载占位前。
+    """
+    element = segment_element(seg, all_steps, text_size=text_size, panel_expanded=panel_expanded)
+    if into_panel:
+        params: dict[str, Any] = {"type": "append", "target_element_id": into_panel, "elements": [element]}
+    else:
+        params = {"type": "insert_before", "target_element_id": _LOADING_ELEMENT_ID, "elements": [element]}
+    return {"action": "add_elements", "params": params}
+
+
+def segment_element(
+    seg: Segment, all_steps: list[ToolDisplayStep], *, text_size: str = "normal_v2", panel_expanded: bool = False,
+) -> dict[str, Any]:
+    """单个 segment 对应的卡片元素."""
     if seg.type == SegmentType.REASONING:
-        element = _build_reasoning_panel(
+        return _build_reasoning_panel(
             " ",
             seg.elapsed_ms,
-            expanded=True,
+            expanded=panel_expanded,
             element_id=seg.el_id,
             text_element_id=seg.text_el_id,
         )
-    elif seg.type == SegmentType.ANSWER:
-        element = _streaming_element(element_id=seg.el_id, text_size=text_size)
-    elif seg.type == SegmentType.TOOL:
+    if seg.type == SegmentType.ANSWER:
+        return _streaming_element(element_id=seg.el_id, text_size=text_size)
+    if seg.type == SegmentType.TOOL:
         start = seg.tool_offset
         end = seg.tool_end_offset if seg.tool_end_offset else len(all_steps)
-        element = _build_tool_panel(all_steps[start:end], element_id=seg.el_id)
-    else:
-        raise ValueError(f"unsupported segment type: {seg.type}")
+        return _build_tool_panel(all_steps[start:end], expanded=panel_expanded, element_id=seg.el_id)
+    raise ValueError(f"unsupported segment type: {seg.type}")
 
+
+def build_add_process_panel_action(child: dict[str, Any], *, title: str, expanded: bool, before: str) -> dict[str, Any]:
+    """创建外层过程面板（连同首个子项），插到 before 元素之前."""
+    panel = _collapsible_panel(expanded=expanded, title_el=_process_title_el(title), elements=[child])
+    panel["element_id"] = PROCESS_PANEL_ELEMENT_ID
     return {
         "action": "add_elements",
+        "params": {"type": "insert_before", "target_element_id": before, "elements": [panel]},
+    }
+
+
+def build_process_panel_title_action(title: str) -> dict[str, Any]:
+    """只更新外层过程面板的标题."""
+    return {
+        "action": "partial_update_element",
         "params": {
-            "type": "insert_before",
-            "target_element_id": _LOADING_ELEMENT_ID,
-            "elements": [element],
+            "element_id": PROCESS_PANEL_ELEMENT_ID,
+            "partial_element": {"header": {"title": _process_title_el(title)}},
         },
     }
 

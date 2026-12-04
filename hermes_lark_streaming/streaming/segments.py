@@ -54,12 +54,14 @@ class SegmentState:
 
     __slots__ = (
         "_counter",
+        "_reasoning_by_iteration",
         "segments",
     )
 
     def __init__(self) -> None:
         self._counter = 0
         self.segments: list[Segment] = []
+        self._reasoning_by_iteration: dict[int, Segment] = {}  # API 调用序号 → 思考段
 
     def _new_reasoning(self, text: str) -> Segment:
         c = self._counter
@@ -98,13 +100,25 @@ class SegmentState:
                 seg.elapsed_ms = (now - seg.start_time) * 1000
                 break
 
-    def on_reasoning_delta(self, text: str) -> None:
-        """处理 reasoning 增量，同类型追加否则新建 segment."""
+    def on_reasoning_delta(self, text: str, iteration: int | None = None) -> None:
+        """处理 reasoning 增量，同类型追加否则新建 segment.
+
+        思考走插件 hook 的后台队列，可能晚于同一次模型调用的正文帧到达。
+        带 iteration（第几次 API 调用）时，同一次调用的思考始终接回该调用的思考段，
+        不因中间插入了正文而另起一段。
+        """
+        known = self._reasoning_by_iteration.get(iteration) if iteration is not None else None
+        if known is not None and known in self.segments:
+            known.text += text
+            known.dirty = True
+            return
         if self.segments and self.segments[-1].type == SegmentType.REASONING:
             self.segments[-1].text += text
             self.segments[-1].dirty = True
         else:
             self._new_reasoning(text)
+        if iteration is not None:
+            self._reasoning_by_iteration.setdefault(iteration, self.segments[-1])
 
     def on_answer_delta(self, text: str) -> None:
         """处理 answer 增量，同类型追加否则新建 segment."""
@@ -127,6 +141,12 @@ class SegmentState:
                 seg.dirty = True
                 break
         self._new_tool(tool_step_count - 1)
+
+    def mark_tool_segments_dirty(self) -> None:
+        """工具预算按工具数平分，份额变化时所有工具面板都要按新份额重画."""
+        for seg in self.segments:
+            if seg.type == SegmentType.TOOL:
+                seg.dirty = True
 
     def split_tool_segment(
         self,

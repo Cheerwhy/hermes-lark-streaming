@@ -32,6 +32,7 @@ from lark_oapi.api.im.v1 import (
     CreateImageRequestBody,
     CreateMessageRequest,
     CreateMessageRequestBody,
+    ListMessageRequest,
     PatchMessageRequest,
     PatchMessageRequestBody,
     ReplyMessageRequest,
@@ -56,6 +57,11 @@ CARDKIT_TRANSIENT_ERROR_CODES = frozenset(
     }
 )
 _TRANSIENT_RETRY_DELAYS_SEC = (0.15, 0.5, 1.0)
+
+
+def is_topic_id(value: str | None) -> bool:
+    """``omt_`` 是话题 ID，不是消息 ID，不能用作 reply 的 message_id。"""
+    return bool(value) and str(value).startswith("omt_")
 
 
 def _sanitize_message(msg: str) -> str:
@@ -171,15 +177,55 @@ class FeishuClient:
         )
         await self._checked_call("update_card_message", lambda: self._client.im.v1.message.apatch(request))
 
+    async def last_message_in_thread(self, thread_id: str) -> str | None:
+        """取话题内最后一条真实消息 ID（``om_``），用于把卡片回复锚定在话题里.
+
+        飞书 create 接口的 ``receive_id_type`` 不接受 ``thread_id``，回复接口也不接受
+        ``omt_`` 话题 ID，只能先拿到话题内某条消息的真实 ID 再 ``reply_in_thread``。
+        """
+        if not thread_id or self._client is None:
+            return None
+        try:
+            request = (
+                ListMessageRequest.builder()
+                .container_id_type("thread")
+                .container_id(thread_id)
+                .page_size(1)
+                .build()
+            )
+            resp = await self._checked_call(
+                "last_message_in_thread",
+                lambda: self._client.im.v1.message.alist(request),
+            )
+        except Exception:  # 查询失败由调用方视为无锚点投递失败
+            _logger.debug("last_message_in_thread failed for %s", thread_id, exc_info=True)
+            return None
+        items = getattr(getattr(resp, "data", None), "items", None) or []
+        if items and getattr(items[0], "message_id", None):
+            return str(items[0].message_id)
+        return None
+
     async def send_card_to_chat(
         self,
         chat_id: str,
         card: dict[str, Any],
         *,
         reply_to_message_id: str | None = None,
+        thread_id: str | None = None,
     ) -> str:
-        """向指定聊天发送卡片，可通过消息 ID 定位回复，返回 message_id."""
+        """向指定聊天发送卡片，可通过消息 ID 定位回复，返回 message_id.
+
+        话题（topic）场景：``thread_id`` 或 ``reply_to_message_id`` 为 ``omt_`` 话题 ID 时，
+        绝不能当 ``open_message_id`` 用，也不能当 ``receive_id``（飞书 create 接口不接受 ``thread_id``）。
+        做法：没有真实 ``om_`` 锚点时先取该话题内最后一条消息 ID，再用 ``reply_in_thread`` 回复。
+        话题无法定位时直接抛错，绝不退回主聊天发送。
+        """
         request_uuid = uuid.uuid4().hex
+        topic_id = thread_id or (reply_to_message_id if is_topic_id(reply_to_message_id) else None)
+        if topic_id and (not reply_to_message_id or is_topic_id(reply_to_message_id)):
+            reply_to_message_id = await self.last_message_in_thread(topic_id)
+            if not reply_to_message_id:
+                raise FeishuAPIError(f"send_card_to_chat: cannot locate message in topic {topic_id}")
         if reply_to_message_id:
             request = (
                 ReplyMessageRequest.builder()
@@ -188,6 +234,7 @@ class FeishuClient:
                     ReplyMessageRequestBody.builder()
                     .msg_type("interactive")
                     .content(self._dumps(card))
+                    .reply_in_thread(bool(topic_id))
                     .uuid(request_uuid)
                     .build()
                 )
@@ -219,8 +266,11 @@ class FeishuClient:
             return str(resp.data.message_id)
         raise FeishuAPIError("send_card_to_chat: response missing message_id")
 
-    async def reply_card_by_id(self, message_id: str, card_id: str) -> str:
-        """通过 card_id 回复 CardKit 卡片消息，返回 message_id."""
+    async def reply_card_by_id(self, message_id: str, card_id: str, *, reply_in_thread: bool = False) -> str:
+        """通过 card_id 回复 CardKit 卡片消息，返回 message_id.
+
+        ``reply_in_thread`` 为真时卡片落在 ``message_id`` 所在的话题内。
+        """
         request_uuid = uuid.uuid4().hex
         request = (
             ReplyMessageRequest.builder()
@@ -229,6 +279,7 @@ class FeishuClient:
                 ReplyMessageRequestBody.builder()
                 .msg_type("interactive")
                 .content(self._dumps({"type": "card", "data": {"card_id": card_id}}))
+                .reply_in_thread(reply_in_thread)
                 .uuid(request_uuid)
                 .build()
             )
