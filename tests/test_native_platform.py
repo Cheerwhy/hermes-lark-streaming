@@ -199,9 +199,19 @@ async def test_static_card_edit_uses_card_patch(adapter):
 async def test_static_card_fails_back_to_builtin(adapter):
     adapter.cards._client.send_card_to_chat.side_effect = RuntimeError("card failure")
     with patch.object(builtin.FeishuAdapter, "send", new=AsyncMock(return_value=SendResult(success=True))) as send:
-        result = await adapter.send("chat", "answer", metadata={"thread_id": "topic"})
+        result = await adapter.send("chat", "answer", metadata={"non_conversational": True})
     assert result.success
-    assert send.call_args.kwargs["metadata"] == {"thread_id": "topic"}
+    assert send.call_args.kwargs["metadata"] == {"non_conversational": True}
+
+
+@pytest.mark.asyncio
+async def test_topic_static_card_failure_never_falls_back_to_chat(adapter):
+    """话题投递失败不能交回内置发送：那里没有话题锚点，会落到主聊天."""
+    adapter.cards._client.send_card_to_chat.side_effect = RuntimeError("card failure")
+    with patch.object(builtin.FeishuAdapter, "send", new=AsyncMock(return_value=SendResult(success=True))) as send:
+        result = await adapter.send("chat", "answer", metadata={"thread_id": "omt_topic"})
+    assert not result.success
+    send.assert_not_awaited()
 
 
 @pytest.mark.asyncio
@@ -229,7 +239,10 @@ async def test_standalone_card_and_media_use_same_adapter(adapter, tmp_path):
         )
     assert result["success"]
     adapter.cards._client.send_card_to_chat.assert_awaited_once()
-    assert adapter.cards._client.send_card_to_chat.call_args.kwargs["reply_to_message_id"] == "topic"
+    sent = adapter.cards._client.send_card_to_chat.call_args.kwargs
+    assert sent["thread_id"] == "topic"
+    # omt_ 话题 ID 不能当 open_message_id 传给飞书
+    assert sent["reply_to_message_id"] is None
     adapter.send_document.assert_awaited_once()
     adapter.disconnect.assert_awaited_once()
 
@@ -480,7 +493,9 @@ async def test_background_card_uses_explicit_target_without_merging_active_turn(
     assert adapter.cards.turns["t"].text == "foreground"
     adapter.cards._client.send_card_to_chat.assert_awaited_once()
     assert adapter.cards._client.send_card_to_chat.call_args.args[0] == "background"
-    assert adapter.cards._client.send_card_to_chat.call_args.kwargs["reply_to_message_id"] == "topic"
+    # 独立的显式目标：话题走 thread_id，不能混进前台活跃卡片或当消息锚点
+    assert adapter.cards._client.send_card_to_chat.call_args.kwargs["thread_id"] == "topic"
+    assert adapter.cards._client.send_card_to_chat.call_args.kwargs["reply_to_message_id"] is None
     await adapter.cards.close()
 
 

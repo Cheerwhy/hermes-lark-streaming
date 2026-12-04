@@ -13,6 +13,7 @@ from typing import Any
 
 from gateway.config import PlatformConfig
 from gateway.session_context import clear_session_vars, set_session_vars
+
 from hermes_lark_streaming.adapter import ACTIVE, FeishuStreamingAdapter
 from hermes_lark_streaming.feishu import (
     CARDKIT_CONTENT_FAILED,

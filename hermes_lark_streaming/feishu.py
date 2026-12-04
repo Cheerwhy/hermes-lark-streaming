@@ -197,7 +197,7 @@ class FeishuClient:
                 "last_message_in_thread",
                 lambda: self._client.im.v1.message.alist(request),
             )
-        except Exception:  # noqa: BLE001 - 调用方会将无锚点视为投递失败
+        except Exception:  # 查询失败由调用方视为无锚点投递失败
             _logger.debug("last_message_in_thread failed for %s", thread_id, exc_info=True)
             return None
         items = getattr(getattr(resp, "data", None), "items", None) or []
@@ -222,11 +222,10 @@ class FeishuClient:
         """
         request_uuid = uuid.uuid4().hex
         topic_id = thread_id or (reply_to_message_id if is_topic_id(reply_to_message_id) else None)
-        if topic_id:
-            if not reply_to_message_id or is_topic_id(reply_to_message_id):
-                reply_to_message_id = await self.last_message_in_thread(topic_id)
-                if not reply_to_message_id:
-                    raise FeishuAPIError(f"send_card_to_chat: cannot locate message in topic {topic_id}")
+        if topic_id and (not reply_to_message_id or is_topic_id(reply_to_message_id)):
+            reply_to_message_id = await self.last_message_in_thread(topic_id)
+            if not reply_to_message_id:
+                raise FeishuAPIError(f"send_card_to_chat: cannot locate message in topic {topic_id}")
         if reply_to_message_id:
             request = (
                 ReplyMessageRequest.builder()
